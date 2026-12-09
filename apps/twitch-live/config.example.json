@@ -1,0 +1,18 @@
+{
+  "enabled": false,
+  "client_id": "",
+  "client_secret": "",
+  "user_access_token": "",
+  "channels": [],
+  "poll_interval": 60,
+  "eventsub_enabled": true,
+  "record_enabled": true,
+  "record_quality": "best",
+  "record_dir": "",
+  "streamlink_path": "",
+  "ffmpeg_path": "ffmpeg",
+  "feishu": {
+    "webhook_url": "",
+    "webhook_secret": ""
+  }
+}

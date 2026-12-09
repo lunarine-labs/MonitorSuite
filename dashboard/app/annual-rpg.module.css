@@ -1,0 +1,391 @@
+/* 年度回响 · 手账版(正式)。FC 说明书 / 冒险者手账:米黄纸底、墨棕双线窗、朱砂印章。
+   嵌在年度报告弹层 stage 里:.embed 定位上下文,.screen 是滚动容器(absolute)。
+   纸上无辉光——不用任何 glow,只用印刷实色。VT323 已本地托管。 */
+
+@font-face {
+  font-family: "VT323";
+  src: url("/fonts/VT323-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+.embed {
+  --rpg-frame: #7c6842;
+  --rpg-frame-dim: rgba(124, 104, 66, 0.4);
+  --rpg-ink: #3b2f1c;
+  --rpg-muted: #8d7c5c;
+  --rpg-blue: #3a5a9c;
+  --rpg-red: #b83a2a;
+  --rpg-green: #4c7a50;
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  font-family: "MiSans", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--rpg-ink);
+  background: #e9dcba;
+}
+
+.screen {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  scroll-snap-type: y proximity;
+  background:
+    radial-gradient(1.2px 1.2px at 12% 24%, rgba(120, 95, 50, 0.2), transparent 60%),
+    radial-gradient(1px 1px at 38% 66%, rgba(120, 95, 50, 0.14), transparent 60%),
+    radial-gradient(1.4px 1.4px at 64% 18%, rgba(120, 95, 50, 0.17), transparent 60%),
+    radial-gradient(1px 1px at 82% 48%, rgba(120, 95, 50, 0.13), transparent 60%),
+    radial-gradient(120% 90% at 50% 20%, #f0e6ca 0%, #e9dcba 58%, #ddcda4 100%);
+}
+.screen::-webkit-scrollbar { display: none; }
+
+.scene {
+  position: relative;
+  min-height: 100%;
+  scroll-snap-align: start;
+  display: grid;
+  place-items: center;
+  padding: 70px 24px;
+}
+
+.sceneInner { width: min(720px, 100%); }
+
+/* ---- 窗口:纸上墨棕双线框 ---- */
+.win {
+  position: relative;
+  border: 2px solid var(--rpg-frame);
+  border-radius: 6px;
+  background: #f7f0dc;
+  box-shadow:
+    inset 0 0 0 4px #f7f0dc,
+    inset 0 0 0 5px var(--rpg-frame-dim),
+    0 10px 34px rgba(95, 75, 35, 0.18);
+  padding: 24px 26px;
+}
+
+.winTitle {
+  position: absolute;
+  top: -13px;
+  left: 18px;
+  padding: 2px 12px;
+  border: 2px solid var(--rpg-frame);
+  border-radius: 4px;
+  background: #f7f0dc;
+  font-family: "VT323", monospace;
+  font-size: 16px;
+  letter-spacing: 0.14em;
+  color: var(--rpg-frame);
+}
+
+/* ---- SAVE FILE ---- */
+.bootEyebrow {
+  margin: 0 0 26px;
+  font-size: 13px;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--rpg-muted);
+  text-align: center;
+}
+
+.saveSlot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 15px 18px;
+  margin-bottom: 12px;
+  border: 2px solid rgba(124, 104, 66, 0.3);
+  border-radius: 6px;
+  background: rgba(255, 252, 240, 0.5);
+  color: var(--rpg-muted);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 130ms ease, background 130ms ease;
+}
+.saveSlot:hover { border-color: var(--rpg-frame); }
+.saveSlot:disabled { cursor: default; }
+.saveSlot:disabled:hover { border-color: rgba(124, 104, 66, 0.3); }
+.saveSlot small { font-family: "VT323", monospace; font-size: 15px; letter-spacing: 0.1em; }
+
+.slotActive {
+  border-color: var(--rpg-frame);
+  background: rgba(184, 58, 42, 0.07);
+  color: var(--rpg-ink);
+  box-shadow: inset 0 0 0 1px rgba(184, 58, 42, 0.2);
+  cursor: default;
+}
+.slotActive::before {
+  content: "▶";
+  color: var(--rpg-red);
+  margin-right: 4px;
+  animation: cursorBlink 1.1s steps(1) infinite;
+}
+@keyframes cursorBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.15; }
+}
+
+.slotYear { font-family: "VT323", monospace; font-size: 28px; color: inherit; }
+
+.bootHint {
+  margin-top: 30px;
+  text-align: center;
+  font-family: "VT323", monospace;
+  font-size: 18px;
+  letter-spacing: 0.12em;
+  color: var(--rpg-blue);
+  animation: cursorBlink 1.6s steps(1) infinite;
+}
+
+/* ---- STATUS ---- */
+.statusHead {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  margin-bottom: 20px;
+}
+.statusHead strong { font-size: 22px; font-weight: 640; }
+.statusHead span {
+  font-family: "VT323", monospace;
+  font-size: 22px;
+  color: var(--rpg-red);
+}
+
+.barRow { margin-bottom: 15px; }
+.barRow label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12.5px;
+  letter-spacing: 0.08em;
+  color: var(--rpg-muted);
+  margin-bottom: 6px;
+}
+.barRow label b {
+  font-family: "VT323", monospace;
+  font-size: 17px;
+  color: var(--rpg-ink);
+  font-weight: 400;
+}
+.barTrack {
+  height: 14px;
+  border: 1px solid rgba(124, 104, 66, 0.5);
+  border-radius: 3px;
+  background: rgba(124, 104, 66, 0.12);
+  overflow: hidden;
+}
+.barFill {
+  height: 100%;
+  border-radius: 2px;
+  transform-origin: left;
+  animation: barGrow 1.2s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+@keyframes barGrow {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+.hpFill { background: linear-gradient(90deg, #4c7a50, #6a9a6e); }
+.mpFill { background: linear-gradient(90deg, #3a5a9c, #5c7cb8); }
+.expFill { background: linear-gradient(90deg, #b8923a, #d0ae5c); }
+
+.statGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 26px;
+  margin-top: 20px;
+}
+.statGrid > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 8px 2px;
+  border-bottom: 1px dotted rgba(124, 104, 66, 0.35);
+  font-size: 13px;
+  color: var(--rpg-muted);
+}
+.statGrid b {
+  font-family: "VT323", monospace;
+  font-size: 23px;
+  font-weight: 400;
+  color: var(--rpg-ink);
+}
+.statGrid i { font-style: normal; font-size: 0.6em; color: var(--rpg-muted); }
+
+/* ---- QUEST LOG ---- */
+.quest {
+  display: flex;
+  gap: 14px;
+  padding: 13px 4px;
+  border-bottom: 1px dotted rgba(124, 104, 66, 0.3);
+  align-items: baseline;
+}
+.quest:last-child { border-bottom: none; }
+.questMark {
+  flex: none;
+  font-family: "VT323", monospace;
+  font-size: 16px;
+  color: var(--rpg-muted);
+}
+.questDone .questMark { color: var(--rpg-green); }
+.quest p { margin: 0; font-size: 13.5px; line-height: 1.7; }
+.quest p b { font-weight: 620; color: var(--rpg-ink); }
+.quest p small { display: block; color: var(--rpg-muted); font-size: 12px; margin-top: 3px; }
+
+/* ---- BOSS CLEAR:朱砂印章 ---- */
+.bossWrap { text-align: center; }
+.bossClear {
+  margin: 0 0 8px;
+  font-family: "VT323", monospace;
+  font-size: clamp(46px, 8vw, 92px);
+  line-height: 1;
+  color: var(--rpg-red);
+  transform: rotate(-2deg);
+  text-shadow: 2px 2px 0 rgba(184, 58, 42, 0.22);
+  animation: bossSlam 700ms cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+@keyframes bossSlam {
+  0% { opacity: 0; transform: rotate(-2deg) scale(2.4); }
+  60% { opacity: 1; transform: rotate(-2deg) scale(0.94); }
+  100% { transform: rotate(-2deg) scale(1); }
+}
+.bossSub { margin: 0 0 26px; font-size: 14.5px; color: var(--rpg-muted); }
+.damage {
+  display: inline-block;
+  font-family: "VT323", monospace;
+  font-size: clamp(36px, 5.4vw, 58px);
+  color: var(--rpg-blue);
+  animation: dmgPop 900ms cubic-bezier(0.2, 1.6, 0.4, 1) 300ms both;
+}
+@keyframes dmgPop {
+  0% { opacity: 0; transform: translateY(26px) scale(0.6); }
+  70% { opacity: 1; transform: translateY(-6px) scale(1.08); }
+  100% { transform: translateY(0) scale(1); }
+}
+.bossStats {
+  display: flex;
+  justify-content: center;
+  gap: 36px;
+  margin-top: 24px;
+  flex-wrap: wrap;
+}
+.bossStats span { font-family: "VT323", monospace; font-size: 25px; color: var(--rpg-ink); }
+.bossStats small { display: block; margin-top: 4px; font-family: "MiSans", sans-serif; font-size: 12px; color: var(--rpg-muted); }
+
+/* ---- 称号与评级 ---- */
+.rankRow {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  flex-wrap: wrap;
+}
+.rankLetter {
+  font-family: "VT323", monospace;
+  font-size: clamp(96px, 14vw, 150px);
+  line-height: 0.9;
+  color: var(--rpg-red);
+  transform: rotate(-3deg);
+  text-shadow: 3px 3px 0 rgba(184, 58, 42, 0.2);
+}
+.titleList { flex: 1; min-width: 240px; display: grid; gap: 10px; }
+.titleItem {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid rgba(124, 104, 66, 0.4);
+  border-radius: 5px;
+  background: rgba(255, 252, 240, 0.55);
+  font-size: 13px;
+}
+.titleItem em {
+  flex: none;
+  font-style: normal;
+  font-family: "VT323", monospace;
+  font-size: 15px;
+  color: var(--rpg-blue);
+  letter-spacing: 0.1em;
+}
+.titleItem b { font-weight: 620; }
+.titleItem small { color: var(--rpg-muted); }
+
+/* ---- 制作人留言(对话窗) ---- */
+.dialog { padding-bottom: 38px; }
+.dialog p {
+  margin: 0 0 13px;
+  font-size: 14px;
+  line-height: 2;
+  color: var(--rpg-ink);
+}
+.dialog p:last-of-type { margin-bottom: 0; }
+.dialogNext {
+  position: absolute;
+  right: 20px;
+  bottom: 12px;
+  color: var(--rpg-red);
+  font-size: 15px;
+  animation: nextBounce 1s ease-in-out infinite;
+}
+@keyframes nextBounce {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(4px); }
+}
+.dialogSig {
+  margin-top: 16px;
+  text-align: right;
+  font-family: "VT323", monospace;
+  font-size: 16px;
+  color: var(--rpg-frame);
+}
+
+/* ---- SAVE COMPLETE ---- */
+.endWrap { text-align: center; }
+.endTitle {
+  margin: 0 0 14px;
+  font-family: "VT323", monospace;
+  font-size: clamp(34px, 6vw, 74px);
+  color: var(--rpg-green);
+  transform: rotate(-1.5deg);
+  text-shadow: 2px 2px 0 rgba(76, 122, 80, 0.2);
+}
+.endZh { margin: 0 0 32px; font-size: 14.5px; color: var(--rpg-muted); }
+.endBtn {
+  font-family: "VT323", monospace;
+  font-size: 18px;
+  letter-spacing: 0.1em;
+  padding: 11px 26px;
+  border: 2px solid var(--rpg-frame);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--rpg-frame);
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+.endBtn:hover { background: rgba(124, 104, 66, 0.12); }
+
+/* ---- 入场 ---- */
+.fadeUp {
+  opacity: 0;
+  transform: translateY(26px);
+  transition: opacity 640ms ease, transform 640ms ease;
+}
+.on .fadeUp { opacity: 1; transform: none; }
+.on .fadeUp:nth-child(2) { transition-delay: 110ms; }
+.on .fadeUp:nth-child(3) { transition-delay: 220ms; }
+.on .fadeUp:nth-child(4) { transition-delay: 330ms; }
+
+@media (max-width: 620px) {
+  .statGrid { grid-template-columns: 1fr; }
+  .rankRow { gap: 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slotActive::before,
+  .bootHint,
+  .dialogNext { animation: none; }
+  .barFill, .bossClear, .damage { animation: none; }
+  .fadeUp { opacity: 1; transform: none; transition: none; }
+}

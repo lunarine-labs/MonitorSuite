@@ -1,0 +1,496 @@
+/* MonitorHub 新视觉 demo 专用样式。与线上 /hub 完全隔离：
+   全面接入主站设计代币（--canvas/--ink/--muted/--line/--surface/--blue…），
+   light/dark/pink 三主题自动跟随，文件底部只补 dark 覆盖段。 */
+
+.page {
+  min-height: 100vh;
+  padding: 0 24px 90px;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: "MiSans", "MiSans VF", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.shell {
+  max-width: 1040px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ---- mini-hero 页头：静态极光 + 底部羽化，克制不做动画 ---- */
+.hero {
+  position: relative;
+  margin: 0 -24px 10px;
+  padding: 64px 24px 78px;
+  overflow: hidden;
+}
+
+.heroGlow {
+  position: absolute;
+  inset: -40% -10% auto;
+  height: 150%;
+  pointer-events: none;
+  background:
+    radial-gradient(38% 52% at 24% 30%, rgba(232, 128, 172, 0.34), transparent 70%),
+    radial-gradient(42% 58% at 74% 22%, rgba(0, 113, 227, 0.26), transparent 72%),
+    radial-gradient(30% 44% at 52% 60%, rgba(140, 120, 255, 0.18), transparent 75%);
+  filter: blur(46px);
+}
+
+.heroFade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 120px;
+  pointer-events: none;
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--canvas) 0%, transparent) 0%,
+    color-mix(in srgb, var(--canvas) 62%, transparent) 58%,
+    var(--canvas) 96%);
+}
+
+.heroInner {
+  position: relative;
+  max-width: 1040px;
+  margin: 0 auto;
+}
+
+.heroTools {
+  position: absolute;
+  top: -18px;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.heroInner > span {
+  font-size: 12px;
+  letter-spacing: 0.28em;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+.heroInner h1 {
+  margin: 14px 0 10px;
+  font-size: clamp(34px, 4.6vw, 52px);
+  font-weight: 560;
+  letter-spacing: -0.01em;
+}
+
+.heroInner p {
+  margin: 0;
+  max-width: 640px;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+.backLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  backdrop-filter: blur(12px);
+  color: var(--muted);
+  font-size: 13px;
+  text-decoration: none;
+  transition: color 140ms ease, border-color 140ms ease;
+}
+.backLink:hover { color: var(--ink); border-color: color-mix(in srgb, var(--ink) 26%, transparent); }
+
+.themeToggle {
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  backdrop-filter: blur(12px);
+  color: var(--blue);
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.themeToggle:hover { border-color: color-mix(in srgb, var(--blue) 45%, transparent); }
+
+/* ---- 卡片系统：玻璃拟态 + 两级标题 ---- */
+.card {
+  position: relative;
+  background: var(--surface);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 26px;
+  box-shadow: 0 14px 44px rgba(50, 50, 93, 0.07);
+}
+
+.eyebrow {
+  display: block;
+  margin-bottom: 7px;
+  color: color-mix(in srgb, var(--blue) 72%, var(--muted));
+  font-size: 10px;
+  font-weight: 720;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.card h2 {
+  margin: 0 0 4px;
+  font-size: 17px;
+  font-weight: 620;
+}
+
+.hint {
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.65;
+}
+
+/* 管理区卡片：靠 ADMIN CONSOLE 眉题区分，不叠加额外渐变（减法原则） */
+.adminPanel { box-shadow: none; }
+.adminPanel .field,
+.adminPanel .row { max-width: 660px; }
+
+.adminGrid {
+  display: grid;
+  /* 与正式版同步：管理卡横向全宽、上下堆叠 */
+  grid-template-columns: 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.adminHead {
+  grid-column: 1 / -1;
+  padding: 8px 2px 2px;
+}
+.adminHead > span {
+  color: color-mix(in srgb, var(--blue) 70%, var(--muted));
+  font-size: 10px;
+  font-weight: 720;
+  letter-spacing: 0.18em;
+}
+.adminHead h2 { margin: 9px 0 6px; font-size: 24px; font-weight: 580; }
+.adminHead p { max-width: 660px; margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+
+/* ---- 控件：三种按钮 / 统一输入 ---- */
+.primary {
+  height: 40px;
+  padding: 0 20px;
+  border: none;
+  border-radius: 10px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 560;
+  cursor: pointer;
+  transition: background 120ms ease, transform 120ms ease;
+}
+.primary:hover { background: var(--blue-hover); }
+.primary:active { transform: scale(0.98); }
+.primary:disabled { opacity: 0.5; cursor: default; transform: none; }
+.primary:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 30%, transparent); }
+
+.ghost {
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-solid) 55%, transparent);
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+.ghost:hover { color: var(--ink); border-color: color-mix(in srgb, var(--ink) 24%, transparent); }
+.ghost:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 26%, transparent); }
+
+.ghostActive {
+  color: var(--blue);
+  border-color: color-mix(in srgb, var(--blue) 55%, transparent);
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+}
+
+.danger {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 32%, transparent);
+}
+.danger:hover { color: var(--red); border-color: color-mix(in srgb, var(--red) 55%, transparent); background: color-mix(in srgb, var(--red) 7%, transparent); }
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.field label { font-size: 13px; color: var(--muted); }
+
+.field input,
+.field select,
+.field textarea {
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-solid) 82%, transparent);
+  font-size: 14px;
+  color: var(--ink);
+  outline: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.field textarea { height: auto; padding: 10px 14px; resize: vertical; font-family: inherit; }
+.field input:focus,
+.field select:focus,
+.field textarea:focus {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 20%, transparent);
+}
+
+.row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+/* ---- 列表 / 条目 / 胶囊 ---- */
+.list { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+
+.item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-solid) 46%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ink) 5%, transparent);
+  transition: border-color 140ms ease;
+}
+.item:hover { border-color: color-mix(in srgb, var(--ink) 13%, transparent); }
+.item b { font-weight: 580; font-size: 14px; }
+.item small { color: var(--muted); font-size: 12px; }
+
+.tag {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--blue) 12%, transparent);
+  color: var(--blue);
+  margin-right: 8px;
+}
+.tagMuted { background: color-mix(in srgb, var(--muted) 14%, transparent); color: var(--muted); }
+
+.pillOk,
+.pillFail {
+  flex: none;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pillOk { color: var(--green); background: color-mix(in srgb, var(--green) 13%, transparent); }
+.pillFail { color: var(--red); background: color-mix(in srgb, var(--red) 11%, transparent); }
+
+.empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
+.count { font-size: 12px; font-weight: 500; color: var(--muted); }
+
+.topbar { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; }
+.topbar small { color: var(--muted); font-size: 13px; }
+
+/* ---- 投递记录 ---- */
+.deliveryList { margin-top: 14px; border-top: 1px solid var(--line); max-height: 420px; overflow-y: auto; scrollbar-width: none; }
+.deliveryList::-webkit-scrollbar { display: none; }
+.deliveryRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 2px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.deliveryRow time { flex: none; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.deliveryCopy { min-width: 0; flex: 1; display: grid; gap: 3px; }
+.deliveryCopy b { font-size: 13px; font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deliveryCopy small { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- 审批行 ---- */
+.approvalRow {
+  min-height: 62px;
+  padding: 12px 2px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 7%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.approvalRow:last-child { border-bottom: none; }
+.approvalIdentity { min-width: 0; display: grid; gap: 5px; }
+.approvalIdentity strong { overflow: hidden; text-overflow: ellipsis; font-size: 13px; font-weight: 580; }
+.approvalIdentity small { color: var(--muted); font-size: 10.5px; }
+.approvalActions { display: flex; align-items: center; gap: 7px; flex: none; }
+
+.chip {
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface-solid) 48%, transparent);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color 130ms ease, border-color 130ms ease, background 130ms ease;
+}
+.chipOn {
+  border-color: color-mix(in srgb, var(--green) 32%, transparent);
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 10%, transparent);
+}
+
+/* ---- 邀请码 ---- */
+.inviteReveal {
+  margin-top: 14px;
+  padding: 13px 15px;
+  border: 1px solid color-mix(in srgb, var(--green) 24%, transparent);
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  background: color-mix(in srgb, var(--green) 7%, transparent);
+}
+.inviteReveal div { min-width: 0; display: grid; gap: 5px; }
+.inviteReveal small { color: var(--muted); font-size: 10px; }
+.inviteReveal strong {
+  overflow-wrap: anywhere;
+  color: var(--green);
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+
+/* ---- 登录卡（演示态） ---- */
+.authCard {
+  max-width: 430px;
+  margin: 0 auto;
+  width: 100%;
+  text-align: center;
+  padding: 36px 30px 32px;
+}
+.authAvatar {
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 14px;
+  border-radius: 20px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--blue) 8%, transparent);
+  display: grid;
+  place-items: center;
+  font-size: 26px;
+}
+.authTabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 18px 0 20px;
+  padding: 5px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+.authTabs button {
+  height: 36px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13.5px;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease;
+}
+.authTabs .authTabOn { background: var(--surface-solid); color: var(--ink); box-shadow: 0 3px 12px rgba(50, 50, 93, 0.1); }
+.authCard .field { text-align: left; }
+.authCard .primary { width: 100%; margin-top: 4px; }
+
+/* ---- 演示提示横幅 ---- */
+.demoBanner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 16px;
+  border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--blue) 40%, transparent);
+  background: color-mix(in srgb, var(--blue) 6%, transparent);
+  color: var(--muted);
+  font-size: 13px;
+}
+.demoBanner b { color: var(--blue); font-weight: 620; }
+
+.sectionLabel {
+  margin: 26px 2px 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+/* ---- 深色主题覆盖：pink 走浅色底自动适配，无需单独段 ---- */
+:global(html[data-theme="dark"]) .card {
+  background: rgba(28, 30, 38, 0.66);
+  box-shadow: 0 16px 50px rgba(0, 0, 0, 0.35);
+}
+:global(html[data-theme="dark"]) .field input,
+:global(html[data-theme="dark"]) .field select,
+:global(html[data-theme="dark"]) .field textarea {
+  background: rgba(16, 17, 22, 0.7);
+}
+:global(html[data-theme="dark"]) .ghost,
+:global(html[data-theme="dark"]) .chip {
+  background: rgba(255, 255, 255, 0.05);
+}
+:global(html[data-theme="dark"]) .item {
+  background: rgba(255, 255, 255, 0.04);
+}
+:global(html[data-theme="dark"]) .authTabs .authTabOn {
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: none;
+}
+:global(html[data-theme="dark"]) .heroGlow { opacity: 0.6; }
+:global(html[data-theme="dark"]) .backLink,
+:global(html[data-theme="dark"]) .themeToggle {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+@media (max-width: 560px) {
+  .page { padding: 0 14px 60px; }
+  .hero { margin: 0 -14px 6px; padding: 76px 14px 64px; }
+  .heroTools { top: -56px; }
+  .card { padding: 20px; }
+  .approvalRow { align-items: flex-start; flex-direction: column; }
+  .approvalActions { width: 100%; }
+  .approvalActions .chip { flex: 1; justify-content: center; }
+  .deliveryRow { flex-wrap: wrap; }
+  .deliveryRow time { width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .primary,
+  .ghost,
+  .chip,
+  .item,
+  .backLink,
+  .themeToggle,
+  .authTabs button {
+    transition: none;
+  }
+}

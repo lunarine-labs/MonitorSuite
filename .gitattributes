@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.cmd -text
+*.bat -text
+*.png binary
+*.webp binary
+*.jpg binary
+*.mp3 binary
+*.flac binary
+*.ttf binary
+*.woff2 binary
+*.mo binary

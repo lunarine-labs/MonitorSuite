@@ -1,0 +1,465 @@
+/* 年度回响 · CRT 磁带版(正式)。
+   嵌在年度报告弹层的 stage 里:外层 .embed 定位上下文,.screen 是滚动容器,
+   氛围层/外壳/OSD 全部 absolute(demo 版用的 fixed,弹层内不可用)。
+   字体 VT323 已本地托管(OFL 许可),中文回落 MiSans。 */
+
+@font-face {
+  font-family: "VT323";
+  src: url("/fonts/VT323-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+.embed {
+  --bezel: clamp(12px, 2.4vw, 28px);
+  --crt-green: #4ade80;
+  --crt-green-dim: rgba(74, 222, 128, 0.55);
+  --crt-amber: #fbbf24;
+  --crt-pink: #f9a8d4;
+  --crt-cyan: #67e8f9;
+  --crt-line: rgba(74, 222, 128, 0.22);
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  font-family: "MiSans", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #d8f3e0;
+  background: #0b0d08;
+}
+
+/* 滚动屏面:暖黑荧光底,滚动条隐藏但保留滚动 */
+.screen {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  scroll-snap-type: y proximity;
+  background: radial-gradient(120% 90% at 50% 38%, #171a10 0%, #0d0f09 62%, #090b07 100%);
+}
+.screen::-webkit-scrollbar { display: none; }
+
+/* ---- 泛黄 ABS 塑料外壳 ---- */
+.bezel {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  border: var(--bezel) solid #d3c59d;
+  border-radius: 22px;
+  box-shadow:
+    inset 0 0 0 3px #a3946c,
+    inset 0 2px 0 4px rgba(255, 255, 255, 0.18),
+    inset 0 0 64px rgba(0, 0, 0, 0.55);
+}
+
+/* ---- CRT 氛围层 ---- */
+.scanlines {
+  position: absolute;
+  inset: var(--bezel);
+  border-radius: 12px;
+  z-index: 40;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    180deg,
+    transparent 0px,
+    transparent 2px,
+    rgba(0, 0, 0, 0.22) 3px,
+    transparent 4px
+  );
+  mix-blend-mode: multiply;
+}
+
+.vignette {
+  position: absolute;
+  inset: var(--bezel);
+  border-radius: 12px;
+  z-index: 41;
+  pointer-events: none;
+  background: radial-gradient(120% 90% at 50% 45%, transparent 55%, rgba(0, 0, 0, 0.55) 100%);
+}
+
+.flicker {
+  position: absolute;
+  inset: var(--bezel);
+  border-radius: 12px;
+  z-index: 42;
+  pointer-events: none;
+  background: rgba(160, 255, 190, 0.03);
+  animation: crtFlicker 4.2s steps(1) infinite;
+}
+
+@keyframes crtFlicker {
+  0%, 100% { opacity: 0.4; }
+  7% { opacity: 0.9; }
+  8% { opacity: 0.2; }
+  31% { opacity: 0.6; }
+  32% { opacity: 0.3; }
+  76% { opacity: 0.8; }
+  77% { opacity: 0.35; }
+}
+
+/* ---- 顶部 OSD 状态条 ---- */
+.osdBar {
+  position: absolute;
+  top: var(--bezel);
+  left: var(--bezel);
+  right: var(--bezel);
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px;
+  font-family: "VT323", "Courier New", monospace;
+  font-size: 17px;
+  letter-spacing: 0.08em;
+  color: var(--crt-green);
+  text-shadow: 0 0 8px var(--crt-green-dim);
+  pointer-events: none;
+}
+
+.recDot {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #ff6b6b;
+  text-shadow: 0 0 10px rgba(255, 80, 80, 0.7);
+}
+.recDot::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: #ff4d4d;
+  box-shadow: 0 0 12px rgba(255, 60, 60, 0.9);
+  animation: recBlink 1.3s steps(1) infinite;
+}
+@keyframes recBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.15; }
+}
+
+.osdRight { display: flex; align-items: center; gap: 18px; }
+
+/* ---- 分幕 ---- */
+.scene {
+  position: relative;
+  min-height: 100%;
+  scroll-snap-align: start;
+  display: grid;
+  place-items: center;
+  padding: 80px calc(var(--bezel) + 22px);
+}
+
+.sceneInner {
+  width: min(760px, 100%);
+  position: relative;
+}
+
+/* ---- 开场 ---- */
+.bootTitle {
+  font-family: "VT323", "Courier New", monospace;
+  font-size: clamp(38px, 6.4vw, 76px);
+  line-height: 1.05;
+  color: var(--crt-green);
+  text-shadow:
+    0 0 18px var(--crt-green-dim),
+    2px 0 0 rgba(255, 80, 120, 0.35),
+    -2px 0 0 rgba(80, 160, 255, 0.35);
+  margin: 0 0 18px;
+}
+
+.bootSub {
+  margin: 0 0 30px;
+  font-size: 14px;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--crt-green-dim);
+}
+
+.bootZh {
+  margin: 0 0 10px;
+  font-size: clamp(18px, 2.6vw, 25px);
+  font-weight: 600;
+  color: #eafff0;
+  text-shadow: 0 0 14px rgba(160, 255, 190, 0.35);
+}
+
+.bootHint {
+  margin-top: 40px;
+  font-family: "VT323", "Courier New", monospace;
+  font-size: 18px;
+  color: var(--crt-amber);
+  text-shadow: 0 0 10px rgba(251, 191, 36, 0.5);
+  animation: hintPulse 1.8s ease-in-out infinite;
+}
+@keyframes hintPulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+/* ---- 幕标 ---- */
+.osdTag {
+  display: inline-block;
+  margin-bottom: 20px;
+  padding: 4px 12px;
+  border: 1px solid var(--crt-line);
+  font-family: "VT323", "Courier New", monospace;
+  font-size: 16px;
+  letter-spacing: 0.14em;
+  color: var(--crt-green);
+  text-shadow: 0 0 8px var(--crt-green-dim);
+}
+
+/* ---- 年度大数字 ---- */
+.bigGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px 36px;
+  margin-top: 10px;
+}
+
+.bigStat b {
+  display: block;
+  font-family: "VT323", "Courier New", monospace;
+  font-weight: 400;
+  font-size: clamp(56px, 9vw, 108px);
+  line-height: 0.95;
+  color: var(--crt-green);
+  text-shadow:
+    0 0 24px var(--crt-green-dim),
+    2px 0 0 rgba(255, 80, 120, 0.28),
+    -2px 0 0 rgba(80, 160, 255, 0.28);
+  font-variant-numeric: tabular-nums;
+}
+.bigStat small {
+  display: block;
+  margin-top: 8px;
+  font-size: 13.5px;
+  letter-spacing: 0.12em;
+  color: rgba(216, 243, 224, 0.72);
+}
+.bigStat i {
+  font-style: normal;
+  font-size: 0.42em;
+  color: var(--crt-green-dim);
+}
+
+.tonePink b { color: var(--crt-pink); text-shadow: 0 0 24px rgba(249, 168, 212, 0.5); }
+.toneCyan b { color: var(--crt-cyan); text-shadow: 0 0 24px rgba(103, 232, 249, 0.5); }
+.toneAmber b { color: var(--crt-amber); text-shadow: 0 0 24px rgba(251, 191, 36, 0.5); }
+
+/* ---- 月份磁带段 ---- */
+.tapeHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px dashed var(--crt-line);
+  padding-bottom: 12px;
+  margin-bottom: 24px;
+}
+.tapeHead h2 {
+  margin: 0;
+  font-size: clamp(22px, 3.6vw, 34px);
+  font-weight: 640;
+  color: #eafff0;
+  text-shadow: 0 0 16px rgba(160, 255, 190, 0.3);
+}
+.timecode {
+  font-family: "VT323", "Courier New", monospace;
+  font-size: clamp(17px, 2.4vw, 24px);
+  color: var(--crt-amber);
+  text-shadow: 0 0 10px rgba(251, 191, 36, 0.5);
+  white-space: nowrap;
+}
+
+.tapeCaption {
+  margin: 0 0 24px;
+  font-size: 14.5px;
+  line-height: 1.8;
+  color: rgba(216, 243, 224, 0.75);
+  max-width: 540px;
+}
+
+.tapeStats {
+  display: flex;
+  gap: 30px;
+  flex-wrap: wrap;
+  margin-bottom: 26px;
+}
+.tapeStats span {
+  font-family: "VT323", "Courier New", monospace;
+  font-size: 28px;
+  color: var(--crt-green);
+  text-shadow: 0 0 12px var(--crt-green-dim);
+}
+.tapeStats small {
+  display: block;
+  margin-top: 4px;
+  font-family: "MiSans", sans-serif;
+  font-size: 12px;
+  letter-spacing: 0.1em;
+  color: rgba(216, 243, 224, 0.6);
+}
+
+/* OSD 字幕式事件条 */
+.subtitleLine {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  padding: 12px 15px;
+  margin-bottom: 10px;
+  background: rgba(10, 20, 14, 0.72);
+  border-left: 3px solid var(--crt-green);
+}
+.subtitleLine time {
+  font-family: "VT323", "Courier New", monospace;
+  font-size: 16px;
+  color: var(--crt-amber);
+  flex: none;
+}
+.subtitleLine p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #d8f3e0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.subtitleLine p b { color: #ffffff; font-weight: 600; }
+.linePink { border-left-color: var(--crt-pink); }
+.lineCyan { border-left-color: var(--crt-cyan); }
+
+/* ---- 峰值幕 ---- */
+.tracking {
+  animation: trackingJitter 2.6s steps(2) infinite;
+}
+@keyframes trackingJitter {
+  0%, 100% { transform: translateY(0); }
+  4% { transform: translateY(-2px) skewX(0.4deg); }
+  5% { transform: translateY(1px); }
+  52% { transform: translateY(0); }
+  55% { transform: translateY(2px) skewX(-0.5deg); }
+  56% { transform: translateY(0); }
+}
+
+.waveRow {
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+  height: 110px;
+  margin: 26px 0 8px;
+}
+.waveBar {
+  flex: 1;
+  min-width: 0;
+  min-height: 2px;
+  background: linear-gradient(180deg, var(--crt-pink), rgba(249, 168, 212, 0.15));
+  box-shadow: 0 0 10px rgba(249, 168, 212, 0.35);
+  transform-origin: bottom;
+}
+.waveBar[data-peak="true"] {
+  /* 峰值柱:比普通柱亮一档的粉,不用纯白——暖黑屏上纯白像漏光 */
+  background: linear-gradient(180deg, #ffd3e6, var(--crt-pink) 55%, rgba(249, 168, 212, 0.3));
+  box-shadow: 0 0 16px rgba(249, 168, 212, 0.55);
+}
+.waveLabels {
+  display: flex;
+  gap: 5px;
+  font-family: "VT323", "Courier New", monospace;
+  font-size: 12px;
+  color: rgba(216, 243, 224, 0.55);
+}
+.waveLabels span { flex: 1; text-align: center; }
+
+/* ---- 感谢信 ---- */
+.letter {
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  background: rgba(20, 14, 4, 0.5);
+  padding: 30px 28px;
+}
+.letter h3 {
+  margin: 0 0 18px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--crt-amber);
+  text-shadow: 0 0 12px rgba(251, 191, 36, 0.45);
+}
+.letter p {
+  margin: 0 0 15px;
+  font-size: 14.5px;
+  line-height: 2;
+  color: rgba(255, 240, 210, 0.88);
+}
+.letter p:last-of-type { margin-bottom: 0; }
+.letterSig {
+  margin-top: 22px;
+  text-align: right;
+  font-family: "VT323", "Courier New", monospace;
+  font-size: 16px;
+  color: var(--crt-amber);
+}
+
+.caret {
+  display: inline-block;
+  width: 0.6em;
+  height: 1.1em;
+  vertical-align: -0.18em;
+  background: var(--crt-amber);
+  animation: caretBlink 1s steps(1) infinite;
+}
+@keyframes caretBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+/* ---- 片尾 ---- */
+.ejectTitle {
+  font-family: "VT323", "Courier New", monospace;
+  font-size: clamp(36px, 7vw, 84px);
+  color: var(--crt-green);
+  text-shadow: 0 0 22px var(--crt-green-dim);
+  margin: 0 0 16px;
+}
+.ejectZh { margin: 0 0 36px; font-size: 15px; color: rgba(216, 243, 224, 0.7); }
+.replayBtn {
+  font-family: "VT323", "Courier New", monospace;
+  font-size: 19px;
+  padding: 11px 28px;
+  border: 1px solid var(--crt-green);
+  background: transparent;
+  color: var(--crt-green);
+  text-shadow: 0 0 10px var(--crt-green-dim);
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+.replayBtn:hover { background: rgba(74, 222, 128, 0.12); }
+
+/* ---- 入场动画 ---- */
+.fadeUp {
+  opacity: 0;
+  transform: translateY(26px);
+  transition: opacity 640ms ease, transform 640ms ease;
+}
+.on .fadeUp { opacity: 1; transform: none; }
+.on .fadeUp:nth-child(2) { transition-delay: 110ms; }
+.on .fadeUp:nth-child(3) { transition-delay: 220ms; }
+.on .fadeUp:nth-child(4) { transition-delay: 330ms; }
+.on .fadeUp:nth-child(5) { transition-delay: 440ms; }
+
+@media (max-width: 620px) {
+  .bigGrid { grid-template-columns: 1fr; gap: 24px; }
+  .tapeHead { flex-direction: column; gap: 6px; }
+  .osdBar { font-size: 14px; padding: 9px 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flicker,
+  .recDot::before,
+  .bootHint,
+  .tracking,
+  .caret { animation: none; }
+  .fadeUp { opacity: 1; transform: none; transition: none; }
+}

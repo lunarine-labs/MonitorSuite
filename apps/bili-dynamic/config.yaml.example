@@ -1,0 +1,76 @@
+interval: 600
+keep_recent: 50
+timezone: Asia/Shanghai
+# 开播假动态是否跳过（已有直播间检测脚本时建议 true，默认 true）
+# 单个 UP 可在 watch_list 里用 skip_live_dynamics: false 覆盖
+skip_live_dynamics: true
+feishu:
+  mode: auto
+  webhook: '${BILI_FEISHU_WEBHOOK:}'
+  secret: '${BILI_FEISHU_SECRET:}'
+  app_id: '${BILI_FEISHU_APP_ID:}'
+  app_secret: '${BILI_FEISHU_APP_SECRET:}'
+  chat_id: '${BILI_FEISHU_CHAT_ID:}'
+  receive_id_type: chat_id
+cookies:
+  SESSDATA: '${BILI_SESSDATA:}'
+user_agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like
+  Gecko) Chrome/130.0.0.0 Safari/537.36
+request_timeout: 10
+retry:
+  max_attempts: 3
+  base_delay: 2
+  backoff: 2.0
+delivery:
+  # 只重试本地飞书待发队列，不会提高 B 站接口请求频率
+  retry_interval: 60
+  backlog_warn_seconds: 900
+  backlog_warn_attempts: 3
+self_check:
+  # 每个自然日复用正常检测结果自检；正常不发消息
+  enabled: true
+  alert_cooldown: 86400
+cookie_alert:
+  enabled: true
+  threshold: 3
+  cooldown: 21600
+push:
+  mode: aggregate
+  quiet_hours:
+    enabled: false
+    start: 00:00
+    end: 08:00
+    strategy: hold
+  throttle_seconds: 12
+logging:
+  to_file: true
+  file_path: logs/bili.log
+  max_mb: 10
+  backup_count: 5
+ai:
+  enabled: false
+  api_key: ${BILI_AI_API_KEY:}
+  model: glm-4-flash
+  base_url: https://open.bigmodel.cn/api/paas/v4
+  timeout: 8
+  fallback_action: normal
+  prompt_version: 2026-07-13-v2
+  cache_persist: true
+  cache_path: data/ai_cache.json
+  cache_max: 2000
+watch_list: []
+watch_default_level: L2
+ai_feedback:
+  enabled: true
+  file_path: data/ai_decisions.tsv
+keywords_mode: any
+watchdog:
+  enabled: true
+  interval: 180
+  stale_seconds: 900
+  business_stale_seconds: 1800
+  max_consecutive_all_failed: 3
+  restart_base_delay: 30
+  restart_max_delay: 1800
+  alert_enabled: true
+  alert_cooldown: 3600

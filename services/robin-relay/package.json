@@ -1,0 +1,20 @@
+{
+  "name": "robin-relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run types && npm run typecheck",
+    "db:local": "wrangler d1 migrations apply robin-relay --local",
+    "db:remote": "wrangler d1 migrations apply robin-relay --remote"
+  },
+  "devDependencies": {
+    "@types/node": "^24.2.1",
+    "typescript": "^5.9.2",
+    "wrangler": "4.120.1"
+  }
+}

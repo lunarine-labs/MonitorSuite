@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "MonitorSuite 直播间防重复",
+  "version": "1.0.0",
+  "description": "同步已打开的 B站直播间编号，避免监控重复打开标签页。",
+  "permissions": ["nativeMessaging", "alarms", "storage"],
+  "host_permissions": ["https://live.bilibili.com/*", "http://live.bilibili.com/*"],
+  "background": {"service_worker": "background.js"},
+  "action": {"default_popup": "popup.html"}
+}

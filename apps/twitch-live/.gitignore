@@ -1,0 +1,7 @@
+.runtime/
+logs/
+data/
+secrets.local.json
+config.json
+*.tmp
+*.part

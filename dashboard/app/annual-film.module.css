@@ -1,0 +1,335 @@
+/* 年度回响 · 胶片版(正式)。放映厅暗场、35mm 齿孔轨、场记板、片尾职员表滚动。
+   暗场是这个概念的物理前提(放映要关灯),不属于"惯性深色"。
+   嵌在年度报告弹层 stage 里:.embed 定位上下文,.screen 是滚动容器(absolute)。 */
+
+.embed {
+  --film-ink: #f2ede4;
+  --film-muted: #a29a8c;
+  --film-amber: #e8c98a;
+  --film-line: rgba(242, 237, 228, 0.16);
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  font-family: "MiSans", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--film-ink);
+  background: #0c0a08;
+}
+
+.screen {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  scroll-snap-type: y proximity;
+  background: radial-gradient(110% 80% at 50% 30%, #16130f 0%, #0c0a08 60%, #060505 100%);
+}
+.screen::-webkit-scrollbar { display: none; }
+
+/* 35mm 齿孔轨:左右两条 absolute */
+.perfs {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 30px;
+  z-index: 30;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(
+      180deg,
+      transparent 0px,
+      transparent 8px,
+      rgba(242, 237, 228, 0.14) 8px,
+      rgba(242, 237, 228, 0.14) 22px,
+      transparent 22px,
+      transparent 30px
+    );
+  background-size: 13px 30px;
+  background-repeat: repeat-y;
+  background-position: center;
+}
+.perfLeft { left: 0; border-right: 1px solid var(--film-line); }
+.perfRight { right: 0; border-left: 1px solid var(--film-line); }
+
+/* 放映灰尘颗粒 */
+.grain {
+  position: absolute;
+  inset: 0;
+  z-index: 31;
+  pointer-events: none;
+  opacity: 0.5;
+  background-image:
+    radial-gradient(1px 1px at 22% 34%, rgba(255, 255, 255, 0.16), transparent 60%),
+    radial-gradient(1px 1px at 68% 12%, rgba(255, 255, 255, 0.12), transparent 60%),
+    radial-gradient(1.4px 1.4px at 84% 62%, rgba(255, 255, 255, 0.14), transparent 60%),
+    radial-gradient(1px 1px at 40% 82%, rgba(255, 255, 255, 0.1), transparent 60%);
+  animation: grainShift 1.4s steps(3) infinite;
+}
+@keyframes grainShift {
+  0% { transform: translate(0, 0); }
+  33% { transform: translate(-6px, 4px); }
+  66% { transform: translate(5px, -5px); }
+  100% { transform: translate(0, 0); }
+}
+
+.scene {
+  position: relative;
+  min-height: 100%;
+  scroll-snap-align: start;
+  display: grid;
+  place-items: center;
+  padding: 70px 52px;
+}
+
+.sceneInner { width: min(700px, 100%); }
+
+/* ---- 片头倒计时 ---- */
+.countWrap { text-align: center; }
+.presents {
+  margin: 0 0 36px;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 13px;
+  font-style: italic;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: var(--film-muted);
+}
+.countCircle {
+  position: relative;
+  width: clamp(160px, 26vw, 230px);
+  aspect-ratio: 1;
+  margin: 0 auto 36px;
+  border: 2px solid rgba(242, 237, 228, 0.35);
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+}
+.countCircle::before,
+.countCircle::after {
+  content: "";
+  position: absolute;
+  background: rgba(242, 237, 228, 0.22);
+}
+.countCircle::before { left: 0; right: 0; top: 50%; height: 1px; }
+.countCircle::after { top: 0; bottom: 0; left: 50%; width: 1px; }
+.countSweep {
+  position: absolute;
+  inset: 6px;
+  border-radius: 999px;
+  background: conic-gradient(rgba(242, 237, 228, 0.14) 0deg, transparent 0deg);
+  animation: sweep 2s linear infinite;
+}
+@keyframes sweep {
+  to { background: conic-gradient(rgba(242, 237, 228, 0.14) 360deg, transparent 360deg); }
+}
+.countNum {
+  position: relative;
+  font-family: Georgia, serif;
+  font-size: clamp(80px, 13vw, 130px);
+  line-height: 1;
+  color: var(--film-ink);
+}
+.countTitle {
+  margin: 0;
+  font-size: clamp(20px, 3vw, 30px);
+  font-weight: 620;
+  letter-spacing: 0.06em;
+}
+.countSub { margin: 12px 0 0; font-size: 13.5px; color: var(--film-muted); }
+
+/* ---- 场记板 ---- */
+.clapper {
+  border: 1px solid rgba(242, 237, 228, 0.3);
+  background: #121009;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6);
+}
+.clapperStripes {
+  height: 36px;
+  background: repeating-linear-gradient(
+    -55deg,
+    #e8e2d6 0px, #e8e2d6 24px,
+    #14110c 24px, #14110c 48px
+  );
+  border-bottom: 1px solid rgba(242, 237, 228, 0.3);
+}
+.clapperBody { padding: 24px 26px; }
+.clapperRow {
+  display: flex;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 10px 2px;
+  border-bottom: 1px dashed rgba(242, 237, 228, 0.18);
+  font-family: Georgia, serif;
+  font-size: 14px;
+  letter-spacing: 0.12em;
+  color: var(--film-muted);
+}
+.clapperRow:last-child { border-bottom: none; }
+.clapperRow b {
+  font-family: "MiSans", sans-serif;
+  font-weight: 620;
+  letter-spacing: 0.02em;
+  color: var(--film-ink);
+  text-align: right;
+}
+
+/* ---- 月份胶片条 ---- */
+.stripTitle {
+  margin: 0 0 6px;
+  font-size: clamp(19px, 2.8vw, 25px);
+  font-weight: 640;
+}
+.stripCaption { margin: 0 0 22px; font-size: 13.5px; line-height: 1.8; color: var(--film-muted); }
+
+.filmstrip {
+  background:
+    repeating-linear-gradient(90deg,
+      rgba(242, 237, 228, 0.16) 0px, rgba(242, 237, 228, 0.16) 8px,
+      transparent 8px, transparent 22px) top / 100% 6px no-repeat,
+    repeating-linear-gradient(90deg,
+      rgba(242, 237, 228, 0.16) 0px, rgba(242, 237, 228, 0.16) 8px,
+      transparent 8px, transparent 22px) bottom / 100% 6px no-repeat;
+  padding: 12px 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.frame {
+  aspect-ratio: 4 / 3;
+  border: 1px solid rgba(242, 237, 228, 0.22);
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: 10px;
+  /* 胶片透光感：单色暖琥珀微光，不叠彩色渐变（暗底上会发浑） */
+  background: rgba(232, 201, 138, 0.08);
+}
+.frameQuiet { background: rgba(242, 237, 228, 0.04); }
+.frame b {
+  display: block;
+  font-size: 14px;
+  font-weight: 640;
+  margin-bottom: 6px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.frame small { font-size: 11.5px; color: var(--film-muted); line-height: 1.6; }
+.frame time {
+  display: block;
+  margin-top: 8px;
+  font-family: Georgia, serif;
+  font-size: 10.5px;
+  letter-spacing: 0.18em;
+  color: var(--film-amber);
+}
+
+/* ---- 排片数据 ---- */
+.billboard {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px 38px;
+}
+.billboard > div { border-left: 2px solid var(--film-amber); padding-left: 16px; }
+.billboard b {
+  display: block;
+  font-family: Georgia, serif;
+  font-size: clamp(40px, 6vw, 62px);
+  line-height: 1;
+  color: var(--film-ink);
+}
+.billboard i { font-style: normal; font-size: 0.45em; color: var(--film-muted); }
+.billboard small { display: block; margin-top: 8px; font-size: 12.5px; color: var(--film-muted); }
+
+/* ---- 片尾职员表 ---- */
+.creditsStage {
+  position: relative;
+  height: min(60vh, 520px);
+  overflow: hidden;
+  mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%);
+}
+.creditsRoll {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  text-align: center;
+  animation: rollUp 30s linear infinite;
+}
+.creditsStage:hover .creditsRoll { animation-play-state: paused; }
+@keyframes rollUp {
+  to { transform: translateY(calc(-100% - min(60vh, 520px))); }
+}
+
+.creditRole {
+  margin: 32px 0 6px;
+  font-family: Georgia, serif;
+  font-size: 11.5px;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: var(--film-muted);
+}
+.creditName { margin: 0; font-size: 18px; font-weight: 620; letter-spacing: 0.08em; }
+.creditLine {
+  margin: 38px auto 0;
+  max-width: 440px;
+  font-size: 14px;
+  line-height: 2.1;
+  color: rgba(242, 237, 228, 0.85);
+}
+.theEnd {
+  margin: 56px 0 20px;
+  font-family: Georgia, serif;
+  font-style: italic;
+  font-size: clamp(36px, 5.4vw, 54px);
+  color: var(--film-ink);
+}
+
+/* ---- 散场 ---- */
+.exitWrap { text-align: center; }
+.exitTitle {
+  margin: 0 0 14px;
+  font-family: Georgia, serif;
+  font-style: italic;
+  font-size: clamp(30px, 5.4vw, 58px);
+  color: var(--film-ink);
+}
+.exitZh { margin: 0 0 32px; font-size: 14.5px; color: var(--film-muted); }
+.exitBtn {
+  font-family: Georgia, serif;
+  font-size: 14px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  padding: 12px 28px;
+  border: 1px solid rgba(242, 237, 228, 0.4);
+  background: transparent;
+  color: var(--film-ink);
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease;
+}
+.exitBtn:hover { background: rgba(242, 237, 228, 0.08); border-color: rgba(242, 237, 228, 0.7); }
+
+/* ---- 入场 ---- */
+.fadeUp {
+  opacity: 0;
+  transform: translateY(26px);
+  transition: opacity 700ms ease, transform 700ms ease;
+}
+.on .fadeUp { opacity: 1; transform: none; }
+.on .fadeUp:nth-child(2) { transition-delay: 120ms; }
+.on .fadeUp:nth-child(3) { transition-delay: 240ms; }
+.on .fadeUp:nth-child(4) { transition-delay: 360ms; }
+
+@media (max-width: 620px) {
+  .scene { padding: 70px 40px; }
+  .filmstrip { grid-template-columns: 1fr; }
+  .frame { aspect-ratio: 16 / 7; }
+  .billboard { grid-template-columns: 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grain, .countSweep { animation: none; }
+  .creditsRoll { animation: none; position: static; }
+  .creditsStage { height: auto; overflow: visible; mask-image: none; }
+  .fadeUp { opacity: 1; transform: none; transition: none; }
+}

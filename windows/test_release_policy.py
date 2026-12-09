@@ -1,0 +1,46 @@
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+import zipfile
+
+from build_release import verify_archive
+from release_policy import checked_path, check_paths, check_source_path, scan
+
+
+class ReleasePolicyTests(unittest.TestCase):
+    def test_rejects_unsafe_windows_names(self):
+        for path in ("../outside", "/root", "one//two", "a/NUL.txt", "a/extra.", "a/ads:name", "a/.."):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                checked_path(path)
+        with self.assertRaises(ValueError):
+            check_paths(["Dir/File", "dir/file"])
+
+    def test_source_excludes_private_and_runtime_data(self):
+        for path in ("apps/bili-dynamic/grab.js", "apps/codex-reset-watch/watch.py",
+                     "apps/bili-dynamic/annual_report/a.py", "dashboard/.env.local", "apps/foo/var/test.txt"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                check_source_path(path)
+        check_source_path("dashboard/.env.example")
+        check_source_path("dashboard/runtime/annual-report-store.mjs")
+
+    def test_privacy_check(self):
+        scan("demo.py", b"https://example.com/api/users/123 help@example.com")
+        for value in (b"C:" + b"/Users/qa-private/path", b"ghp_" + b"X" * 36, b"qa@" + b"private.local"):
+            with self.assertRaises(ValueError):
+                scan("demo.py", value)
+
+    def test_zip_rejects_missing_extra_and_changed_members(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("MonitorSuite/test.txt", b"sample")
+            digest = hashlib.sha256(b"sample").hexdigest()
+            verify_archive(path, {"MonitorSuite/test.txt": digest})
+            for expected in ({}, {"MonitorSuite/test.txt": "bad"}, {"MonitorSuite/extra.txt": digest}):
+                with self.assertRaises(ValueError):
+                    verify_archive(path, expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

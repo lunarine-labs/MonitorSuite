@@ -1,0 +1,45 @@
+{
+  "name": "local-monitor-center",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "vinext dev -H 127.0.0.1 -p 13000",
+    "build": "vinext build",
+    "start": "node runtime/web-server.mjs",
+    "runtime": "node runtime/monitor-server.mjs",
+    "hub": "node --env-file-if-exists=.env runtime/hub-server.mjs",
+    "hub:supervised": "node --env-file-if-exists=.env runtime/hub-supervisor.mjs",
+    "center": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/start-center.ps1",
+    "test": "npm run build && npm run test:quick -- tests/*.test.mjs",
+    "test:quick": "node --test --test-isolation=none",
+    "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --ignore-pattern .vinext --ignore-pattern .wrangler --ignore-pattern var"
+  },
+  "dependencies": {
+    "motion": "12.42.2",
+    "next": "16.5.0",
+    "react": "19.2.9",
+    "react-dom": "19.2.9",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "1.37.1",
+    "@tailwindcss/postcss": "4.2.1",
+    "@types/node": "22.19.19",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "6.0.2",
+    "@vitejs/plugin-rsc": "0.5.41",
+    "eslint": "9.39.4",
+    "eslint-config-next": "16.2.6",
+    "react-server-dom-webpack": "19.2.9",
+    "tailwindcss": "4.2.1",
+    "typescript": "5.9.3",
+    "vinext": "0.0.50",
+    "vite": "8.0.13",
+    "wrangler": "4.92.0"
+  },
+  "type": "module"
+}

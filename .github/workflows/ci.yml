@@ -1,0 +1,196 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  WRANGLER_SEND_METRICS: 'false'
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      dashboard: ${{ steps.paths.outputs.dashboard }}
+      python: ${{ steps.paths.outputs.python }}
+      robin: ${{ steps.paths.outputs.robin }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bash .github/scripts/ci-paths.sh
+
+  dashboard:
+    name: Dashboard (Windows)
+    needs: changes
+    if: needs.changes.outputs.dashboard == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Production build and tests
+        run: npm test
+
+  dashboard-lint:
+    name: Dashboard ESLint
+    needs: changes
+    if: needs.changes.outputs.dashboard == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+
+  python:
+    name: Python suites (Windows)
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: apps/**/requirements*.txt
+      - name: Install verified FFmpeg and ffprobe
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1-essentials_build.7z'
+          $destination = Join-Path $env:RUNNER_TEMP 'ffmpeg'
+          $digest = '9b299a21fc1ca36ac22e4911f8958404c228e4059583c4651743122a8d0a7e56'
+          Invoke-WebRequest 'https://github.com/GyanD/codexffmpeg/releases/download/8.1/ffmpeg-8.1-essentials_build.7z' -OutFile $archive
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $digest) {
+            throw 'FFmpeg archive checksum mismatch'
+          }
+          7z x $archive "-o$destination" -y
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg extraction failed' }
+          $ffmpeg = Get-ChildItem $destination -Filter ffmpeg.exe -Recurse -File
+          $bin = $ffmpeg.Directory.FullName
+          if (-not (Test-Path (Join-Path $bin 'ffprobe.exe'))) { throw 'ffprobe is missing' }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Check dependencies and run tests
+        shell: pwsh
+        run: ./.github/scripts/test-python.ps1
+
+  robin:
+    name: Robin Relay (Linux)
+    needs: changes
+    if: needs.changes.outputs.robin == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: services/robin-relay
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: services/robin-relay/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Type generation and type check
+        run: npm run check
+      - name: Build Worker locally
+        run: npm exec --offline -- wrangler deploy --dry-run --outdir "$RUNNER_TEMP/robin-build"
+      - name: Test with local Miniflare
+        run: node --test tests/*.test.mjs
+
+  source-release:
+    name: Community source and release policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python windows/build_release.py --check-source
+      - run: python -m unittest discover -s windows -p 'test_release_policy.py'
+
+  gate:
+    name: CI gate
+    needs: [changes, dashboard, dashboard-lint, python, robin, source-release]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Verify results for selected jobs
+        shell: bash
+        env:
+          SOURCE_RELEASE_RESULT: ${{ needs.source-release.result }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DASHBOARD_SELECTED: ${{ needs.changes.outputs.dashboard }}
+          DASHBOARD_RESULT: ${{ needs.dashboard.result }}
+          DASHBOARD_LINT_RESULT: ${{ needs.dashboard-lint.result }}
+          PYTHON_SELECTED: ${{ needs.changes.outputs.python }}
+          PYTHON_RESULT: ${{ needs.python.result }}
+          ROBIN_SELECTED: ${{ needs.changes.outputs.robin }}
+          ROBIN_RESULT: ${{ needs.robin.result }}
+        run: |
+          if [[ "$CHANGES_RESULT" != success ]]; then
+            echo 'Change detection did not succeed.'
+            exit 1
+          fi
+          check() {
+            local name="$1" selected="$2" result="$3"
+            case "$selected:$result" in
+              true:success|false:skipped) echo "$name: $result" ;;
+              *) echo "$name: expected result for selection $selected, got $result"; return 1 ;;
+            esac
+          }
+          check "Community source and release policy" true "$SOURCE_RELEASE_RESULT"
+          check Dashboard "$DASHBOARD_SELECTED" "$DASHBOARD_RESULT"
+          check "Dashboard ESLint" "$DASHBOARD_SELECTED" "$DASHBOARD_LINT_RESULT"
+          check Python "$PYTHON_SELECTED" "$PYTHON_RESULT"
+          check Robin "$ROBIN_SELECTED" "$ROBIN_RESULT"

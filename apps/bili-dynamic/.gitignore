@@ -1,0 +1,23 @@
+# ===== Python（B 站动态检测脚本）=====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.runtime/
+venv/
+
+# 运行时生成的状态/缓存（含动态 id 记录，勿提交）
+data/
+
+# 用户配置（含飞书 webhook / secret 等敏感信息，请勿提交）
+config.yaml
+
+# ===== Node.js（原有 GLM 抢购脚本）=====
+node_modules/
+.auth-state.json
+.browser-data/
+
+# ===== 通用 =====
+.DS_Store
+Thumbs.db
+*.log

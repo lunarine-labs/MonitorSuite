@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "api": {
+    "host": "127.0.0.1",
+    "port": 19527,
+    "fastPollMs": 2000,
+    "idleFastPollMs": 10000,
+    "truthVerifyMs": 120000
+  },
+  "services": {
+    "bili_dynamic": {
+      "name": "B站动态",
+      "kind": "bili-dynamic",
+      "configPath": "apps/bili-dynamic/config.yaml",
+      "heartbeatPath": "apps/bili-dynamic/data/heartbeat.txt",
+      "healthPath": "apps/bili-dynamic/data/health.json",
+      "deliveryPath": "apps/bili-dynamic/data/delivery.db",
+      "aiDecisionsPath": "apps/bili-dynamic/data/ai_decisions.tsv",
+      "pidPath": "apps/bili-dynamic/data/bili_watch.lock",
+      "mainTask": "\\BiliDynamicWatch_MonitorSuiteCommunity",
+      "watchdogTask": "\\BiliDynamicWatchdog_MonitorSuiteCommunity",
+      "staleSeconds": 900,
+      "businessStaleSeconds": 1800,
+      "requiresRestart": false
+    },
+    "bili_live": {
+      "name": "B站直播间",
+      "kind": "bili-live",
+      "configPath": "apps/bili-live/config.json",
+      "heartbeatPath": "@appdata/monitorsuite_community_bili_live/heartbeat.json",
+      "mainTask": "\\BiliLiveMonitor_MonitorSuiteCommunity",
+      "watchdogTask": "\\BiliLiveMonitor_Watchdog_MonitorSuiteCommunity",
+      "staleSeconds": 700,
+      "requiresRestart": true
+    },
+    "douyin_live": {
+      "name": "抖音直播",
+      "kind": "douyin-live",
+      "configPath": "apps/douyin-recorder/config/URL_config.ini",
+      "healthPath": "apps/douyin-recorder/logs/dlr_health.json",
+      "eventsPath": "apps/douyin-recorder/logs/dlr_events.jsonl",
+      "mainTask": "\\DouyinLiveRecorder_MonitorSuiteCommunity",
+      "watchdogTask": "\\DouyinLiveRecorder_Watchdog_MonitorSuiteCommunity",
+      "staleSeconds": 180,
+      "businessStaleSeconds": 900,
+      "requiresRestart": false
+    },
+    "twitch_live": {
+      "name": "Twitch直播",
+      "kind": "twitch-live",
+      "hidden": true,
+      "configPath": "apps/twitch-live/config.json",
+      "healthPath": "apps/twitch-live/data/health.json",
+      "eventsPath": "apps/twitch-live/data/events.jsonl",
+      "mainTask": "\\TwitchLiveMonitor_MonitorSuiteCommunity",
+      "watchdogTask": "\\TwitchLiveMonitor_Watchdog_MonitorSuiteCommunity",
+      "staleSeconds": 180,
+      "businessStaleSeconds": 240,
+      "requiresRestart": true
+    }
+  }
+}

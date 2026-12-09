@@ -1,0 +1,167 @@
+/* 首访门槛：一封使用说明信 → 免责要点勾选 → 进入主界面。
+   主站同款磨砂玻璃：吃设计代币（--surface-solid/--line/--ink），三主题自动跟随。 */
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--canvas) 55%, rgba(20, 22, 30, 0.5));
+  backdrop-filter: blur(14px);
+  animation: gateFadeIn 420ms ease;
+}
+.leaving { animation: gateFadeOut 320ms ease both; }
+
+@keyframes gateFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes gateFadeOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+.paper {
+  width: min(660px, 100%);
+  max-height: min(88vh, 780px);
+  overflow-y: auto;
+  scrollbar-width: none;
+  border-radius: 24px;
+  background: color-mix(in srgb, var(--surface-solid) 78%, transparent);
+  backdrop-filter: blur(22px);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  box-shadow: 0 34px 110px rgba(20, 25, 45, 0.35);
+  padding: 48px 52px 42px;
+  animation: paperRise 520ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+.paper::-webkit-scrollbar { display: none; }
+
+@keyframes paperRise {
+  from { opacity: 0; transform: translateY(26px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+
+.eyebrow {
+  display: block;
+  margin-bottom: 14px;
+  font-size: 11px;
+  font-weight: 720;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--blue) 72%, var(--muted));
+}
+
+.paper h2 {
+  margin: 0 0 22px;
+  font-size: 26px;
+  font-weight: 640;
+  letter-spacing: 0.01em;
+}
+
+.paper p {
+  margin: 0 0 15px;
+  font-size: 15px;
+  line-height: 2;
+  color: color-mix(in srgb, var(--ink) 84%, var(--muted));
+}
+
+.signoff {
+  margin: 26px 0 0;
+  text-align: right;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+/* 免责要点列表 */
+.terms {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 13px;
+}
+.terms li {
+  display: flex;
+  gap: 12px;
+  font-size: 14px;
+  line-height: 1.8;
+}
+.terms li b { color: var(--ink); font-weight: 620; }
+.terms li span { color: var(--muted); }
+.termMark {
+  flex: none;
+  font-size: 12px;
+  font-weight: 700;
+  color: color-mix(in srgb, var(--blue) 80%, var(--muted));
+  font-variant-numeric: tabular-nums;
+  padding-top: 2px;
+}
+
+.termsNote {
+  margin: 14px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* 勾选行 */
+.consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 22px 0 18px;
+  padding: 15px 17px;
+  border: 1px solid color-mix(in srgb, var(--blue) 32%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--blue) 6%, transparent);
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+.consent input { margin-top: 4px; flex-shrink: 0; accent-color: var(--blue); }
+
+/* 步骤底部 */
+.foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 26px;
+}
+.stepDots { display: flex; gap: 6px; }
+.stepDots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 18%, transparent);
+}
+.stepDots i[data-on="true"] { background: var(--blue); }
+
+.primary {
+  min-height: 44px;
+  padding: 0 26px;
+  border: none;
+  border-radius: 12px;
+  background: var(--blue, #0071e3);
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 570;
+  cursor: pointer;
+  transition: filter 130ms ease, transform 130ms ease;
+}
+.primary:hover { filter: brightness(1.06); }
+.primary:active { transform: scale(0.98); }
+.primary:disabled { opacity: 0.45; cursor: default; transform: none; filter: none; }
+
+@media (max-width: 560px) {
+  .paper { padding: 34px 26px 28px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .backdrop, .leaving, .paper { animation: none; }
+}

@@ -1,0 +1,10 @@
+requests>=2.31.0
+loguru>=0.7.3
+pycryptodome>=3.20.0
+distro>=1.9.0
+tqdm>=4.67.1
+httpx[http2]>=0.28.1
+PyExecJS>=1.5.1
+# 上游 DLR 不需要，但本地的 dlr_game_gate.py 依赖它。
+# 漏装会让游戏门在 pythonw 下静默崩溃，别在重建 .runtime 时删掉这行。
+psutil>=5.9.0
