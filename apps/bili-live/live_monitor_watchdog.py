@@ -195,6 +195,7 @@ def _pid_matches_main(pid):
     if os.name != "nt":
         return True
     command = (
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
         f"$p=Get-CimInstance Win32_Process -Filter 'ProcessId = {int(pid)}' "
         "-ErrorAction SilentlyContinue; if ($p) { $p.CommandLine }"
     )

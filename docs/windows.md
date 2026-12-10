@@ -41,7 +41,7 @@
 ## 日常使用与卸载
 
 - 重新开机或登录后，双击 `Start-MonitorSuite.cmd` 恢复后台。查看运行状态可双击 `Check-Status.cmd`。
-- 双击 `Stop-MonitorSuite.cmd` 停止服务。录制正在进行或无法确认状态时，先等待录制收尾或检查状态。
+- 双击 `Stop-MonitorSuite.cmd` 停止服务。录制正在进行或无法确认状态时，先等待录制收尾或检查状态。状态检查故障且已独立确认没有活动录制时，可在安装目录终端运行 `Stop-MonitorSuite.cmd -ForceStop` 或 `Uninstall-MonitorSuite.cmd -ForceStop`。该参数跳过录制保护，使用时可能中断录制。
 - 卸载时双击 `Uninstall-MonitorSuite.cmd`，确认任务已经移除后，单独备份要保留的配置、记录和录像，再删除解压目录。B站直播默认的数据目录在 `%APPDATA%\monitorsuite_community_bili_live`。
 - 游戏新闻显示「暂时无法从 B站获取」时，网页和本机监控仍可正常工作，页面会保留上次成功获取的内容。面板上的「重试」会重新发起采集。
 
@@ -52,3 +52,5 @@
 2. 在旧目录卸载 Community 计划任务，再将 Beta 3 解压到一个新目录。安装前核对旧配置中的实际路径和通知设置。
 3. 迁移所需模块的配置与历史，录制目录保持原位或手动更新路径。不要复制旧运行环境、依赖缓存和临时日志。B 站登录状态以 Windows 用户加密，存放在旧版 B 站直播模块目录。迁移配置后可使用新目录的 `Login-Bilibili.cmd` 重新登录。
 4. 安装 Beta 3，启动后在 Dashboard 中确认监控列表、录像目录和可选集成设置。保留备份直到验证完成。
+
+Dashboard 的自动配置快照按每个配置文件保留最近 10 份。快照可能包含通知地址或密钥，请按本机凭据文件保管。

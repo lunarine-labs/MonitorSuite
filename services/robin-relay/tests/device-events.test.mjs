@@ -20,7 +20,7 @@ test('offline and recovery are durable together with the device state; a retried
   } }] });
   try {
     const db = await mf.getD1Database('DB');
-    for (const name of ['0001_events', '0002_devices_commands', '0003_notification_state']) {
+    for (const name of ['0001_events', '0002_devices_commands', '0003_notification_state', '0004_event_broadcast']) {
       const sql = await readFile(new URL(`../migrations/${name}.sql`, import.meta.url), 'utf8');
       for (const statement of sql.split(';').map(value => value.trim()).filter(Boolean)) await db.prepare(statement).run();
     }
@@ -67,5 +67,55 @@ test('offline and recovery are durable together with the device state; a retried
     assert.equal((await (await ack()).json()).acknowledged, true);
     const remaining = await (await request("/v1/events?unread=1")).json();
     assert.deepEqual(remaining.events.map(event => event.id), ["later"]);
+  } finally { await mf.dispose(); }
+});
+
+
+test("an unconfirmed event broadcast is retried and request boundaries hold", async () => {
+  const bundled = await build({ entryPoints: [fileURLToPath(new URL('../src/index.ts', import.meta.url))],
+    bundle: true, external: ['cloudflare:workers'], format: 'esm', write: false });
+  const code = bundled.outputFiles[0].text + `
+    export class FixtureHub extends RecipientHub {
+      async fetch(request) {
+        if (request.headers.get('x-persisted-event') &&
+            !(await this.ctx.storage.get('failed-once'))) {
+          await this.ctx.storage.put('failed-once', true);
+          return new Response('fixture transient failure', { status: 503 });
+        }
+        return super.fetch(request);
+      }
+    }
+  `;
+  const mf = new Miniflare({ workers: [{ config: { name: 'robin-retry-fixture', type: 'worker',
+    manifest: { mainModule: 'index.mjs', modules: { 'index.mjs': { type: 'esm', contents: code } } },
+    compatibilityDate: '2026-08-11',
+    exports: { FixtureHub: { type: 'durable-object', storage: 'sqlite' } },
+    env: {
+      DB: { type: 'd1', id: 'retry-event-fixture' },
+      RECIPIENTS: { type: 'durable-object', workerName: 'robin-retry-fixture', exportName: 'FixtureHub' },
+      APP_TOKEN: { type: 'text', value: 'app-fixture' }, INGEST_TOKEN: { type: 'text', value: 'ingest-fixture' },
+    },
+  } }] });
+  try {
+    const db = await mf.getD1Database('DB');
+    for (const name of ['0001_events', '0002_devices_commands', '0003_notification_state', '0004_event_broadcast']) {
+      const sql = await readFile(new URL(`../migrations/${name}.sql`, import.meta.url), 'utf8');
+      for (const statement of sql.split(';').map(value => value.trim()).filter(Boolean)) await db.prepare(statement).run();
+    }
+    const post = (pathname, input) => mf.dispatchFetch('http://localhost' + pathname, {
+      method: 'POST', body: JSON.stringify(input),
+      headers: { authorization: 'Bearer ingest-fixture', 'content-type': 'application/json' },
+    });
+    const event = { id: 'retry-fixture', type: 'test', source: 'fixture',
+      title: 'Retry', occurredAt: new Date().toISOString() };
+    assert.equal((await post('/v1/events', event)).status, 503);
+    assert.equal((await db.prepare('SELECT broadcast_at FROM events').first()).broadcast_at, null);
+    assert.equal((await post('/v1/events', event)).status, 200);
+    const delivered = (await db.prepare('SELECT broadcast_at FROM events').first()).broadcast_at;
+    assert.ok(delivered);
+    assert.equal((await post('/v1/events', event)).status, 200);
+    assert.equal((await db.prepare('SELECT broadcast_at FROM events').first()).broadcast_at, delivered);
+    assert.equal((await post('/v1/events', { ...event, payload: { x: 'x'.repeat(65536) } })).status, 413);
+    assert.equal((await post('/v1/devices/%ZZ/heartbeat', {})).status, 400);
   } finally { await mf.dispose(); }
 });

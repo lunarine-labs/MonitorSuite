@@ -1,73 +1,80 @@
 import { createHmac } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 
-// ---- SSRF guard ----
-// Users supply arbitrary ntfy/webhook URLs that THIS server will POST to, so we
-// must refuse anything pointing at loopback, link-local, private or reserved
-// ranges (e.g. cloud metadata at 169.254.169.254). Literal IPs are checked at
-// config time; hostnames are additionally resolved and re-checked right before
-// each request. (This mitigates but cannot fully close DNS-rebind TOCTOU.)
-function v4Private(ip) {
-  const p = ip.split(".").map(Number);
-  if (p.length !== 4 || p.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
-  const [a, b] = p;
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 192 && b === 0) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  if (a === 198 && (b === 18 || b === 19)) return true;
-  if (a >= 224) return true; // multicast + reserved
-  return false;
-}
+// Compare binary addresses through Node's native CIDR matcher.
+const blocked = new BlockList();
+for (const [address, bits] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24],
+  ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15],
+  ["198.51.100.0", 24], ["203.0.113.0", 24], ["224.0.0.0", 3],
+]) blocked.addSubnet(address, bits, "ipv4");
 
-function v6Private(ip) {
-  const s = ip.toLowerCase();
-  if (s === "::1" || s === "::") return true;
-  const mapped = s.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return v4Private(mapped[1]);
-  if (/^fe[89ab]/.test(s)) return true; // fe80::/10 link-local
-  if (/^f[cd]/.test(s)) return true; // fc00::/7 unique-local
-  if (s.startsWith("ff")) return true; // multicast
-  return false;
-}
+const globalV6 = new BlockList();
+globalV6.addSubnet("2000::", 3, "ipv6");
+for (const [address, bits] of [
+  ["::", 96], ["::ffff:0:0", 96], ["64:ff9b::", 96], ["64:ff9b:1::", 48],
+  ["2001::", 23], ["2001:db8::", 32], ["2002::", 16], ["3fff::", 20],
+]) blocked.addSubnet(address, bits, "ipv6");
 
-function ipIsPrivate(ip) {
-  const kind = isIP(ip);
-  if (kind === 4) return v4Private(ip);
-  if (kind === 6) return v6Private(ip);
-  return true; // not a parseable IP where one is expected -> unsafe
+function unsafeAddress(address) {
+  const family = isIP(address);
+  if (family === 4) return blocked.check(address, "ipv4");
+  if (family === 6) return !globalV6.check(address, "ipv6") || blocked.check(address, "ipv6");
+  return true;
 }
 
 export function assertSafeUrl(urlStr) {
   const url = new URL(urlStr);
-  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error("目标地址只允许无内嵌凭据的 HTTP 或 HTTPS");
+  }
+  const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (/^(localhost|.*\.local|.*\.internal|.*\.localhost)$/i.test(host)) {
     throw new Error("目标地址不允许指向内网或本地");
   }
-  if (isIP(host) && ipIsPrivate(host)) {
+  if (isIP(host) && unsafeAddress(host)) {
     throw new Error("目标地址不允许指向内网或本地");
   }
   return url;
 }
 
-async function guardResolve(urlStr, signal) {
-  const url = assertSafeUrl(urlStr);
+// Resolve once and only connect to a vetted address. Keep the URL hostname
+// for HTTP Host and TLS certificate verification. Redirects are not followed.
+async function guardedPost(target, headers, body, signal) {
+  const url = assertSafeUrl(target);
   const host = url.hostname.replace(/^\[|\]$/g, "");
-  if (!isIP(host)) {
-    const results = await lookup(host, { all: true, signal });
-    for (const record of results) {
-      if (ipIsPrivate(record.address)) throw new Error("目标地址解析到内网，已拒绝");
-    }
+  const literal = isIP(host);
+  const addresses = literal ? [{ address: host, family: literal }] : await lookup(host, { all: true });
+  if (!addresses.length || addresses.some(({ address }) => unsafeAddress(address))) {
+    throw new Error("目标地址解析到内网或保留地址，已拒绝");
   }
+  const pinned = addresses[0];
+  const request = url.protocol === "https:" ? httpsRequest : httpRequest;
+  return new Promise((resolve, reject) => {
+    const outgoing = request(url, {
+      method: "POST",
+      headers: { ...headers, "Content-Length": Buffer.byteLength(body) },
+      signal,
+      agent: false,
+      lookup: (_host, options, callback) => {
+        if (options.all) callback(null, [pinned]);
+        else callback(null, pinned.address, pinned.family);
+      },
+    }, (response) => {
+      const status = response.statusCode;
+      response.on("error", reject);
+      response.resume();
+      resolve({ status, ok: status >= 200 && status < 300 });
+    });
+    outgoing.once("error", reject);
+    outgoing.end(body);
+  });
 }
 
-// guardResolve only vets the first hop. Node's fetch defaults to
-// redirect:"follow", and redirect targets are never re-checked, so a public host
-// answering 302 -> http://169.254.169.254/ would walk straight past the guard
-// above. Every outbound call opts into manual redirects and fails on any 3xx.
 const REDIRECT_REFUSED = { ok: false, detail: "目标地址发生跳转，已拒绝" };
 
 function isRedirect(response) {
@@ -141,31 +148,19 @@ export async function sendToChannel(type, config, message) {
 async function sendNtfy(config, message, signal) {
   const base = String(config.server || "https://ntfy.sh").replace(/\/+$/, "");
   const target = `${base}/${config.topic}`;
-  await guardResolve(target, signal);
-  const response = await fetch(target, {
-    method: "POST",
-    headers: {
-      Title: encodeHeader(message.title),
-      Priority: "high",
-      ...(message.url ? { Click: message.url } : {}),
-    },
-    body: String(message.body || ""),
-    signal,
-    redirect: "manual",
-  });
+  const response = await guardedPost(target, {
+    Title: encodeHeader(message.title),
+    Priority: "high",
+    "Content-Type": "text/plain; charset=UTF-8",
+    ...(message.url ? { Click: message.url } : {}),
+  }, String(message.body || ""), signal);
   if (isRedirect(response)) return REDIRECT_REFUSED;
   return { ok: response.ok, detail: `HTTP ${response.status}` };
 }
 
 async function sendWebhook(config, message, signal) {
-  await guardResolve(config.url, signal);
-  const response = await fetch(config.url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title: message.title, body: message.body, url: message.url || "" }),
-    signal,
-    redirect: "manual",
-  });
+  const response = await guardedPost(config.url, { "Content-Type": "application/json" },
+    JSON.stringify({ title: message.title, body: message.body, url: message.url || "" }), signal);
   if (isRedirect(response)) return REDIRECT_REFUSED;
   return { ok: response.ok, detail: `HTTP ${response.status}` };
 }

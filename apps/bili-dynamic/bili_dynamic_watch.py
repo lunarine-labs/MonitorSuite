@@ -36,6 +36,7 @@ import os
 import re
 import signal
 import uuid
+import subprocess
 import sys
 import time
 from datetime import datetime, time as dtime
@@ -60,7 +61,10 @@ def _reexec_project_venv():
     for target in targets:
         try:
             if target.exists() and Path(sys.executable).resolve() != target.resolve():
-                os.execv(str(target), [str(target), *sys.argv])
+                args = [str(target), str(Path(__file__).resolve()), *sys.argv[1:]]
+                if os.name == "nt":
+                    raise SystemExit(subprocess.call(args))
+                os.execv(str(target), args)
         except OSError:
             continue
 

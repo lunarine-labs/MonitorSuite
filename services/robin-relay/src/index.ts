@@ -112,12 +112,13 @@ function hub(env: WorkerEnv, recipientId: string): DurableObjectStub {
   return env.RECIPIENTS.get(env.RECIPIENTS.idFromName(recipientId));
 }
 
-async function broadcast(env: WorkerEnv, recipientId: string, event: StoredEvent): Promise<void> {
-  await hub(env, recipientId).fetch("https://hub.internal/broadcast", {
+async function broadcast(env: WorkerEnv, recipientId: string, event: StoredEvent, persisted = false): Promise<void> {
+  const response = await hub(env, recipientId).fetch("https://hub.internal/broadcast", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...(persisted ? { "x-persisted-event": event.id } : {}) },
     body: JSON.stringify(event),
   });
+  if (!response.ok) throw new Error("broadcast_unavailable");
 }
 
 async function broadcastMessage(env: WorkerEnv, recipientId: string, message: unknown): Promise<void> {
@@ -203,20 +204,60 @@ async function storeEvent(env: WorkerEnv, input: EventInput): Promise<{ event: S
   if (!row) throw new Error("storage_failed");
   const event = eventFromRow(row);
   const duplicate = result.meta.changes === 0;
-  if (!duplicate) await broadcast(env, recipientId, event);
+  if (!row.broadcast_at) await broadcast(env, event.recipientId, event, true);
   return { event, duplicate };
+}
+
+class BodyTooLarge extends Error {}
+
+function invalidInput(error: unknown): Response {
+  return error instanceof BodyTooLarge
+    ? json({ error: "payload_too_large" }, 413)
+    : json({ error: "invalid_json" }, 400);
+}
+
+async function readLimitedJson<T = unknown>(request: Request): Promise<T> {
+  const limit = 64 * 1024;
+  if (Number(request.headers.get("content-length")) > limit) throw new BodyTooLarge();
+  const reader = request.body?.getReader();
+  if (!reader) throw new SyntaxError("missing JSON");
+  const bytes = new Uint8Array(limit);
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (size + value.length > limit) {
+        await reader.cancel().catch(() => {});
+        throw new BodyTooLarge();
+      }
+      bytes.set(value, size);
+      size += value.length;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return JSON.parse(new TextDecoder().decode(bytes.subarray(0, size))) as T;
+}
+
+function withDecodedId(raw: string, handle: (id: string) => Promise<Response>): Promise<Response> {
+  let id: string;
+  try { id = decodeURIComponent(raw); }
+  catch { return Promise.resolve(json({ error: "invalid_id" }, 400)); }
+  return handle(id);
 }
 
 async function ingest(request: Request, env: WorkerEnv): Promise<Response> {
   if (!await authorized(request, env.INGEST_TOKEN)) return json({ error: "unauthorized" }, 401);
   let input: EventInput;
   try {
-    input = await request.json<EventInput>();
+    input = await readLimitedJson<EventInput>(request);
     const result = await storeEvent(env, input);
     return json({ accepted: true, ...result }, result.duplicate ? 200 : 201);
   } catch (error) {
     const message = error instanceof Error ? error.message : "invalid_json";
-    return json({ error: message }, message === "storage_failed" ? 500 : 400);
+    if (error instanceof BodyTooLarge) return invalidInput(error);
+    return json({ error: message }, message === "broadcast_unavailable" ? 503 : message === "storage_failed" ? 500 : 400);
   }
 }
 
@@ -253,7 +294,7 @@ async function notificationAuthorized(request: Request, env: WorkerEnv): Promise
 async function acknowledgeNotifications(request: Request, env: WorkerEnv): Promise<Response> {
   if (!await notificationAuthorized(request, env)) return json({ error: "unauthorized" }, 401);
   let input: Record<string, unknown>;
-  try { input = objectValue(await request.json()); } catch { return json({ error: "invalid_json" }, 400); }
+  try { input = objectValue(await readLimitedJson(request)); } catch (error) { return invalidInput(error); }
   if (!validText(input.eventId, 160)) return json({ error: "invalid_event_id" }, 400);
   const eventId = input.eventId;
   const source = validText(input.source, 40) ? input.source : "remote";
@@ -300,9 +341,9 @@ async function heartbeat(request: Request, env: WorkerEnv, deviceId: string): Pr
   if (!validText(deviceId, 80)) return json({ error: "invalid_device" }, 400);
   let input: Record<string, unknown>;
   try {
-    input = objectValue(await request.json());
-  } catch {
-    return json({ error: "invalid_json" }, 400);
+    input = objectValue(await readLimitedJson(request));
+  } catch (error) {
+    return invalidInput(error);
   }
   const recipientId = validText(input.recipientId, 80) ? input.recipientId.trim() : "owner";
   const displayName = validText(input.displayName, 120) ? input.displayName.trim() : deviceId;
@@ -343,9 +384,9 @@ async function createCommand(request: Request, env: WorkerEnv): Promise<Response
   if (!await authorized(request, env.APP_TOKEN)) return json({ error: "unauthorized" }, 401);
   let input: Record<string, unknown>;
   try {
-    input = objectValue(await request.json());
-  } catch {
-    return json({ error: "invalid_json" }, 400);
+    input = objectValue(await readLimitedJson(request));
+  } catch (error) {
+    return invalidInput(error);
   }
   const deviceId = validText(input.deviceId, 80) ? input.deviceId.trim() : "monitor-pc";
   const action = validText(input.action, 80) ? input.action.trim() : "";
@@ -411,9 +452,9 @@ async function completeCommand(request: Request, env: WorkerEnv, commandId: stri
   if (!await authorized(request, env.INGEST_TOKEN)) return json({ error: "unauthorized" }, 401);
   let input: Record<string, unknown>;
   try {
-    input = objectValue(await request.json());
-  } catch {
-    return json({ error: "invalid_json" }, 400);
+    input = objectValue(await readLimitedJson(request));
+  } catch (error) {
+    return invalidInput(error);
   }
   const success = input.success === true;
   const message = typeof input.message === "string" ? input.message.slice(0, 1000) : "";
@@ -540,19 +581,19 @@ export default {
 
     const heartbeatMatch = url.pathname.match(/^\/v1\/devices\/([^/]+)\/heartbeat$/);
     if (request.method === "POST" && heartbeatMatch) {
-      return heartbeat(request, env, decodeURIComponent(heartbeatMatch[1]));
+      return withDecodedId(heartbeatMatch[1], (id) => heartbeat(request, env, id));
     }
     const ackMatch = url.pathname.match(/^\/v1\/events\/([^/]+)\/ack$/);
     if (request.method === "POST" && ackMatch) {
-      return acknowledge(request, env, decodeURIComponent(ackMatch[1]));
+      return withDecodedId(ackMatch[1], (id) => acknowledge(request, env, id));
     }
     const claimMatch = url.pathname.match(/^\/v1\/commands\/([^/]+)\/claim$/);
     if (request.method === "POST" && claimMatch) {
-      return claimCommand(request, env, decodeURIComponent(claimMatch[1]));
+      return withDecodedId(claimMatch[1], (id) => claimCommand(request, env, id));
     }
     const completeMatch = url.pathname.match(/^\/v1\/commands\/([^/]+)\/complete$/);
     if (request.method === "POST" && completeMatch) {
-      return completeCommand(request, env, decodeURIComponent(completeMatch[1]));
+      return withDecodedId(completeMatch[1], (id) => completeCommand(request, env, id));
     }
     return json({ error: "not_found" }, 404);
   },
@@ -577,16 +618,29 @@ export class RecipientHub extends DurableObject<WorkerEnv> {
     }
     if (url.pathname === "/broadcast" && request.method === "POST") {
       const body = await request.text();
-      let delivered = 0;
-      for (const socket of this.ctx.getWebSockets()) {
-        try {
-          socket.send(body);
-          delivered += 1;
-        } catch {
-          socket.close(1011, "delivery failed");
+      const eventId = request.headers.get("x-persisted-event");
+      const deliver = () => {
+        let delivered = 0;
+        for (const socket of this.ctx.getWebSockets()) {
+          try {
+            socket.send(body);
+            delivered += 1;
+          } catch {
+            socket.close(1011, "delivery failed");
+          }
         }
-      }
-      return json({ delivered });
+        return json({ delivered });
+      };
+      if (!eventId) return deliver();
+      return this.ctx.blockConcurrencyWhile(async () => {
+        const row = await this.env.DB.prepare("SELECT broadcast_at FROM events WHERE id = ?").bind(eventId).first();
+        if (!row) return json({ error: "event_missing" }, 404);
+        if (row.broadcast_at) return json({ duplicate: true });
+        const response = deliver();
+        await this.env.DB.prepare("UPDATE events SET broadcast_at = ? WHERE id = ?")
+          .bind(new Date().toISOString(), eventId).run();
+        return response;
+      });
     }
     return json({ error: "not_found" }, 404);
   }

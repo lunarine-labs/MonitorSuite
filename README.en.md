@@ -4,9 +4,9 @@
 
 MonitorSuite is a Windows dashboard for monitoring creator activity and live streams on your own computer. It brings Bilibili posts and live streams, Douyin recording, notifications, and activity history into one place. Optional modules include Twitch monitoring, annual recaps, Hub subscriptions, Robin Relay, and an Edge integration.
 
-The current Windows pre-release is `v1.0.0-beta.3`. It fixes an issue where the Douyin recorder could exit on first launch.
+The current Windows pre-release is `v1.0.0-beta.4`. It fixes an issue where the Douyin recorder could exit on first launch.
 
-[Download for Windows (ZIP)](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.3/MonitorSuite-Windows-v1.0.0-beta.3.zip) · [SHA-256 checksum](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.3/SHA256SUMS.txt) · [Release notes and verification scope (Chinese)](https://github.com/lunarine-labs/MonitorSuite/releases/tag/v1.0.0-beta.3)
+[Download for Windows (ZIP)](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.4/MonitorSuite-Windows-v1.0.0-beta.4.zip) · [SHA-256 checksum](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.4/SHA256SUMS.txt) · [Release notes and verification scope (Chinese)](https://github.com/lunarine-labs/MonitorSuite/releases/tag/v1.0.0-beta.4)
 
 ![MonitorSuite V1 project preview in light mode](docs/screenshots/project-preview-v1-light.png)
 

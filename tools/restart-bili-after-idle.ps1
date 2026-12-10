@@ -23,11 +23,13 @@ while ($true) {
         $hasLiveRoom = $true
     }
 
-    $hasRecorder = @(Get-CimInstance Win32_Process | Where-Object {
-        $_.Name -eq 'ffmpeg.exe' -and $_.CommandLine -like '*B站直播录像*'
-    }).Count -gt 0
-
-    if ($healthySnapshot -and -not $hasLiveRoom -and -not $hasRecorder) {
+    $guard = Join-Path $PSScriptRoot '..\shared\check-recording-idle.ps1'
+    $recordingIdle = $false
+    if ($healthySnapshot -and -not $hasLiveRoom) {
+        & powershell.exe -NoProfile -File $guard -Scope bili_live -BiliHeartbeatPath $HeartbeatPath -InspectProcesses
+        $recordingIdle = $LASTEXITCODE -eq 0
+    }
+    if ($recordingIdle) {
         $idleChecks++
     } else {
         $idleChecks = 0

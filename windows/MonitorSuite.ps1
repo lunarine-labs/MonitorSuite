@@ -188,12 +188,13 @@ function Stop-Local {
     if (-not $ForceStop) {
         foreach ($entry in @(@{Runtime='bili-live';Scope='bili_live'}, @{Runtime='douyin-recorder';Scope='douyin_live'})) {
             if ($active | Where-Object { $_.Runtime -eq $entry.Runtime }) {
-                Invoke-Checked 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $root 'shared\check-recording-idle.ps1'),'-Scope',$entry.Scope)
+                try { Invoke-Checked 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $root 'shared\check-recording-idle.ps1'),'-Scope',$entry.Scope) }
+                catch { throw 'Recording check blocked this operation. Confirm recordings have finished before using Stop-MonitorSuite.cmd -ForceStop or Uninstall-MonitorSuite.cmd -ForceStop.' }
             }
         }
         if ($active | Where-Object { $_.Runtime -eq 'twitch-live' }) {
             $info = Get-Content -LiteralPath (Join-Path $root 'apps\twitch-live\data\health.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($info.recording_count -ne 0) { throw 'Twitch may be recording. Wait for it to finish before stopping.' }
+            if ($info.recording_count -ne 0) { throw 'Twitch may be recording. Wait for it to finish. If you have independently confirmed there is no active recording, use -ForceStop with the stop or uninstall command.' }
         }
     }
     foreach ($spec in ($active | Sort-Object { if ($_.Name -like '*Watchdog*') { 0 } else { 1 } })) {
@@ -247,5 +248,12 @@ switch ($Mode) {
             [PSCustomObject]@{ Name=$spec.Name; State=$(if ($task) { $task.State } else {'Not installed'}) }
         }
     }
-    'Login' { Invoke-Checked (Join-Path $root 'apps\bili-dynamic\.runtime\Scripts\python.exe') @((Join-Path $root 'tools\login_bilibili_qr.py')) }
+    'Login' {
+        $python = Join-Path $root 'apps\bili-dynamic\.runtime\Scripts\python.exe'
+        if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+            throw 'Run Install-MonitorSuite.cmd or Start-MonitorSuite.cmd first, then retry Login-Bilibili.cmd.'
+        }
+        $env:PYTHONUTF8 = '1'
+        Invoke-Checked $python @((Join-Path $root 'tools\login_bilibili_qr.py'), '--interactive')
+    }
 }

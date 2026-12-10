@@ -3199,7 +3199,8 @@ class LiveRoomOpenDetector:
         if platform.system() != "Windows":
             return []
         command = (
-            "Get-Process chrome,msedge,firefox,brave -ErrorAction SilentlyContinue | "
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+        "Get-Process chrome,msedge,firefox,brave -ErrorAction SilentlyContinue | "
             "Where-Object { $_.MainWindowTitle } | "
             "Select-Object -ExpandProperty MainWindowTitle"
         )
@@ -3207,7 +3208,8 @@ class LiveRoomOpenDetector:
             result = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", command],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=3,
                 check=False,
                 creationflags=(subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0),
@@ -3778,19 +3780,16 @@ class LocalNotifier:
             except Exception as e:
                 self._logger.debug(f"critical MessageBoxW 补充失败: {e}")
 
-    def _ps_escape(self, s: str) -> str:
-        """转义 PowerShell 单引号字符串。"""
-        return s.replace("'", "''")
-
     def _notify_burnttoast(self, title: str, message: str) -> bool:
         """通过 BurntToast 模块弹 Toast。成功返回 True。"""
         ps = (
-            f"New-BurntToastNotification -Text '{self._ps_escape(title)}','{self._ps_escape(message)}'"
+            "New-BurntToastNotification -Text @($env:MONITORSUITE_TOAST_TITLE,$env:MONITORSUITE_TOAST_BODY)"
         )
         try:
             r = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps],
                 capture_output=True, timeout=8, check=False,
+                env={**os.environ, "MONITORSUITE_TOAST_TITLE": title, "MONITORSUITE_TOAST_BODY": message},
                 creationflags=(subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0),
             )
             if r.returncode != 0:
@@ -3803,13 +3802,11 @@ class LocalNotifier:
 
     def _notify_native(self, title: str, message: str) -> bool:
         """通过原生 WinRT Toast API 弹 Toast。成功返回 True。"""
-        t = self._ps_escape(title)
-        m = self._ps_escape(message)
         ps = (
             "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;"
             "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null;"
             f"$xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);"
-            f"$nodes = $xml.GetElementsByTagName('text'); $nodes.Item(0).AppendChild($xml.createTextNode('{t}')) | Out-Null; $nodes.Item(1).AppendChild($xml.createTextNode('{m}')) | Out-Null;"
+            f"$nodes = $xml.GetElementsByTagName('text'); $nodes.Item(0).AppendChild($xml.createTextNode($env:MONITORSUITE_TOAST_TITLE)) | Out-Null; $nodes.Item(1).AppendChild($xml.createTextNode($env:MONITORSUITE_TOAST_BODY)) | Out-Null;"
             f"$toast = [Windows.UI.Notifications.ToastNotification]::new($xml);"
             f"[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($toast)"
         )
@@ -3817,6 +3814,7 @@ class LocalNotifier:
             r = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps],
                 capture_output=True, timeout=8, check=False,
+                env={**os.environ, "MONITORSUITE_TOAST_TITLE": title, "MONITORSUITE_TOAST_BODY": message},
                 creationflags=(subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0),
             )
             if r.returncode != 0:

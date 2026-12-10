@@ -82,8 +82,8 @@ def restart_monitor(previous_pid: int = 0) -> bool:
         hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         end_result = subprocess.run(
             ["schtasks.exe", "/End", "/TN", MAIN_TASK_NAME],
-            capture_output=True,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             timeout=20,
             creationflags=hidden,
             check=False,
@@ -96,19 +96,19 @@ def restart_monitor(previous_pid: int = 0) -> bool:
                 log.error(
                     "Twitch 主任务未能结束旧进程 pid=%s: %s",
                     previous_pid,
-                    (end_result.stderr or end_result.stdout).strip(),
+                    end_result.returncode,
                 )
                 return False
         result = subprocess.run(
             ["schtasks.exe", "/Run", "/TN", MAIN_TASK_NAME],
-            capture_output=True,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             timeout=20,
             creationflags=hidden,
             check=False,
         )
         if result.returncode != 0:
-            log.error("启动 Twitch 计划任务失败: %s", (result.stderr or result.stdout).strip())
+            log.error("启动 Twitch 计划任务失败，退出码=%s", result.returncode)
             return False
     else:
         subprocess.Popen(

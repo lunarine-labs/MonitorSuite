@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 
-// MonitorHub 新视觉 demo（/hub-demo）：纯展示、全 mock、不请求任何 API。
+// MonitorHub 新视觉 demo：纯展示、全 mock、不请求任何 API。
 // 线上 /hub 保持原样，这里只用来对比确认新设计方向。
 import { useState } from "react";
 import styles from "./hub-demo.module.css";
@@ -10,8 +10,8 @@ import styles from "./hub-demo.module.css";
 const THEMES = ["light", "dark", "pink"] as const;
 
 const MOCK_TARGETS = [
-  { id: "t1", kind: "live", key: "1868287", name: "陈栎鑫" },
-  { id: "t2", kind: "dynamic", key: "672328094", name: "嘉然今天吃什么" },
+  { id: "t1", kind: "live", key: "100000001", name: "示例直播间" },
+  { id: "t2", kind: "dynamic", key: "100000002", name: "示例动态作者" },
 ];
 
 const MOCK_CHANNELS = [
@@ -20,9 +20,9 @@ const MOCK_CHANNELS = [
 ];
 
 const MOCK_DELIVERIES = [
-  { id: "d1", ok: true, title: "开播提醒 · 陈栎鑫", channel: "飞书机器人", time: "07-26 19:02:11" },
-  { id: "d2", ok: true, title: "新动态 · 嘉然今天吃什么", channel: "ntfy 推送", time: "07-26 12:40:03" },
-  { id: "d3", ok: false, title: "开播提醒 · 陈栎鑫", channel: "ntfy 推送 · HTTP 502", time: "07-25 21:18:45" },
+  { id: "d1", ok: true, title: "开播提醒 · 示例直播间", channel: "飞书机器人", time: "07-26 19:02:11" },
+  { id: "d2", ok: true, title: "新动态 · 示例动态作者", channel: "ntfy 推送", time: "07-26 12:40:03" },
+  { id: "d3", ok: false, title: "开播提醒 · 示例直播间", channel: "ntfy 推送 · HTTP 502", time: "07-25 21:18:45" },
 ];
 
 const MOCK_USERS = [

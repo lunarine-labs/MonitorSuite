@@ -242,6 +242,9 @@ async function readBody(req) {
 }
 
 function assertLocalOrigin(req) {
+  const host = req.headers.host || "";
+  const local = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9][0-9]{0,4})?$/i;
+  if (!local.test(host)) throw new RequestError("请求主机不在本机白名单中");
   const origin = req.headers.origin;
   if (origin && !ALLOWED_ORIGINS.has(origin)) {
     throw new RequestError("请求来源不在本机白名单中");

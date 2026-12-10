@@ -4,6 +4,7 @@ Refreshes the two existing MonitorSuite cookie stores after nav confirms login.
 Does not restart monitors, send messages, or change polling/recording settings.
 """
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -20,7 +21,15 @@ sys.path.insert(0, str(ROOT))
 from shared.bili_auth import install_login, enable_encrypted_dynamic
 
 
-def main():
+def show_qr(image: Path) -> None:
+    print(f'请用 B 站 App 扫码。二维码文件：{image}', flush=True)
+    try:
+        os.startfile(str(image))
+    except (AttributeError, OSError):
+        print('无法自动打开图片，请手动打开上面的 PNG 文件。', flush=True)
+
+
+def main(*, interactive=False):
     output = ROOT / 'var/bili-login'
     output.mkdir(parents=True, exist_ok=True)
     session = requests.Session()
@@ -37,7 +46,10 @@ def main():
         raise RuntimeError('Unexpected QR login domain')
     image = output / time.strftime('bili-login-qr-%Y%m%d-%H%M%S.png')
     qrcode.make(data['url']).save(image)
-    print(json.dumps({'stage': 'scan', 'image_path': str(image)}, ensure_ascii=True), flush=True)
+    if interactive:
+        show_qr(image)
+    else:
+        print(json.dumps({'stage': 'scan', 'image_path': str(image)}), flush=True)
     deadline = time.monotonic() + 180
     previous = None
     while time.monotonic() < deadline:
@@ -51,11 +63,13 @@ def main():
         status = body.get('data') or {}
         code = status.get('code')
         if code == 86038:
-            print(json.dumps({'stage': 'expired'}), flush=True)
+            print('二维码已过期，请重新启动登录。' if interactive else json.dumps({'stage': 'expired'}), flush=True)
             return 2
         if code != 0:
             if code != previous:
-                print(json.dumps({'stage': 'confirm-on-phone' if code == 86090 else 'waiting'}), flush=True)
+                stage = 'confirm-on-phone' if code == 86090 else 'waiting'
+                message = '已扫码，请在手机上确认。' if code == 86090 else '等待扫码。'
+                print(message if interactive else json.dumps({'stage': stage}), flush=True)
                 previous = code
             continue
         cookies = session.cookies.get_dict()
@@ -78,17 +92,23 @@ def main():
         save_secure_config(backup, {'dynamic_config': original, 'live_store': old_live})
         install_login(cookies, refresh_token)
         enable_encrypted_dynamic()
+        if interactive:
+            print('登录已验证，凭据已存入本机加密存储。', flush=True)
+            return 0
         print(json.dumps({'stage': 'updated', 'login_verified': True,
             'dynamic_updated': True, 'live_store_updated': True, 'auto_renewal_token_saved': True,
             'backup': str(backup)}, ensure_ascii=True), flush=True)
         return 0
-    print(json.dumps({'stage': 'expired'}), flush=True)
+    print('二维码已过期，请重新启动登录。' if interactive else json.dumps({'stage': 'expired'}), flush=True)
     return 2
 
 
 if __name__ == '__main__':
     try:
-        raise SystemExit(main())
+        raise SystemExit(main(interactive='--interactive' in sys.argv[1:]))
     except Exception as error:
-        print(json.dumps({'stage': 'error', 'error_type': type(error).__name__}), flush=True)
+        if '--interactive' in sys.argv[1:]:
+            print(f'登录未完成（{type(error).__name__}）。请检查网络，重新生成二维码并在手机确认。', flush=True)
+        else:
+            print(json.dumps({'stage': 'error', 'error_type': type(error).__name__}), flush=True)
         raise SystemExit(1)

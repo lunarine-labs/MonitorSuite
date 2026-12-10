@@ -5,6 +5,7 @@ import {
   readFile,
   readdir,
   rename,
+  rm,
   stat,
   unlink,
   writeFile,
@@ -697,7 +698,30 @@ export class ConfigManager {
       afterHash,
     };
     await writeFile(path.join(directory, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    await this.pruneBackups(serviceId, sourcePath).catch(() => {
+      // The completed snapshot remains usable after a cleanup failure.
+    });
     return manifest;
+  }
+
+  async pruneBackups(serviceId, sourcePath) {
+    const root = path.join(this.backupRoot, "config");
+    const entries = await readdir(root, { withFileTypes: true });
+    const snapshots = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^\d{4}-\d{2}-\d{2}T[0-9-]+Z-[a-zA-Z0-9_.-]+-[0-9a-f]{8}$/.test(entry.name)) continue;
+      const directory = path.join(root, entry.name);
+      try {
+        const data = JSON.parse(await readFile(path.join(directory, "manifest.json"), "utf8"));
+        if (data.id === entry.name && data.serviceId === serviceId && data.sourcePath === sourcePath) {
+          snapshots.push({ directory, date: data.createdAt, id: entry.name });
+        }
+      } catch {
+        // Ignore folders that are not completed application snapshots.
+      }
+    }
+    snapshots.sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+    for (const snapshot of snapshots.slice(10)) await rm(snapshot.directory, { recursive: true });
   }
 
   async listBackups() {

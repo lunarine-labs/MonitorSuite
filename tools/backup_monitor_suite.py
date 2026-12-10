@@ -15,6 +15,8 @@ import datetime as dt
 import io
 import json
 import os
+from importlib.metadata import version
+import sys
 from pathlib import Path, PurePosixPath
 import shutil
 import sqlite3
@@ -185,18 +187,18 @@ def export_tasks(root):
     return json.loads(run(['powershell.exe', '-NoProfile', '-Command', script], timeout=90).decode('utf-8-sig'))
 
 
-def recovery_kit(root, output):
-    runtime = root / 'apps/douyin-recorder/.runtime'
+def recovery_kit(output):
     kit = output / 'recovery'
     kit.mkdir()
     shutil.copy2(__file__, kit / 'backup_monitor_suite.py')
-    target = kit / 'python'
-    target.mkdir()
-    for file in runtime.iterdir():
-        if file.is_file() and file.suffix in ('.exe', '.dll', '.pyd', '.zip', '._pth'):
-            shutil.copy2(file, target / file.name)
-    shutil.copytree(runtime / 'Lib/site-packages/Crypto', target / 'Lib/site-packages/Crypto',
-                    ignore=shutil.ignore_patterns('__pycache__', 'SelfTest'))
+    (kit / 'requirements.txt').write_text(
+        f"pycryptodome=={version('pycryptodome')}\n", encoding='utf-8')
+    (kit / 'README.txt').write_text(
+        'Use Python 3.12 on Windows, under the original Windows account.\n'
+        'Create a new environment: py -3.12 -m venv .venv\n'
+        'Install: .venv\\Scripts\\python.exe -m pip install -r requirements.txt\n'
+        'Run backup_monitor_suite.py verify or restore with that interpreter.\n',
+        encoding='utf-8')
     return kit
 
 
@@ -225,9 +227,8 @@ def backup(root, destination):
             archive.writestr('manifest.json', json.dumps(manifest, ensure_ascii=False, indent=2))
         plain.seek(0)
         encrypt_stream(plain, archive_path)
-    kit = recovery_kit(root, output)
-    # Run verification FROM THE F: RECOVERY KIT, not the original runtime.
-    result = json.loads(run([str(kit / 'python/python.exe'), '-B', str(kit / 'backup_monitor_suite.py'),
+    kit = recovery_kit(output)
+    result = json.loads(run([sys.executable, '-B', str(kit / 'backup_monitor_suite.py'),
                              'verify', str(archive_path)], timeout=180).decode('utf-8'))
     (output / 'verification.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     return dict(path=str(archive_path), recovery=str(kit), **result)

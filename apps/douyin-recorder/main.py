@@ -2852,6 +2852,9 @@ print(f"版本号: {version}")
 print("GitHub: https://github.com/ihmily/DouyinLiveRecorder")
 print(f'支持平台: {platforms}')
 print('.....................................................')
+if not shutil.which("node"):
+    logger.error("找不到 Node.js。请按 docs/windows.md 安装依赖后重试。")
+    sys.exit(1)
 if not check_ffmpeg_existence():
     logger.error("缺少ffmpeg无法进行录制，程序退出")
     sys.exit(1)
@@ -2870,6 +2873,7 @@ def read_config_value(config_parser: configparser.RawConfigParser, section: str,
     return config_snapshot.get(section, option, default_value)
 
 
+interactive = os.environ.get('DLR_HEADLESS') != '1' and sys.stdin is not None and sys.stdin.isatty()
 options = {"是": True, "否": False}
 config = configparser.RawConfigParser()
 language = read_config_value(config, '录制设置', 'language(zh_cn/en)', "zh_cn")
@@ -2912,6 +2916,10 @@ while True:
                 ini_URL_content = file.read().strip()
 
         if not ini_URL_content.strip():
+            if not interactive:
+                mark_business_cycle(True)
+                time.sleep(3)
+                continue
             input_url = input('请输入要录制的主播直播间网址（尽量使用PC网页端的直播间地址）:\n')
             with open(url_config_file, 'w', encoding=text_encoding) as file:
                 file.write(input_url)

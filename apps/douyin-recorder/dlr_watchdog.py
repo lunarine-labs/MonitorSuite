@@ -226,6 +226,7 @@ def windows_process_matches_lease(lease: dict) -> bool:
     if pid <= 0 or started_at <= 0:
         return False
     script = (
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
         f"$p=Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}';"
         "if(-not $p){exit 3};"
         "$created=([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds()/1000.0;"
@@ -235,7 +236,7 @@ def windows_process_matches_lease(lease: dict) -> bool:
     try:
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, encoding="utf-8", timeout=15,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         if result.returncode != 0:
@@ -269,11 +270,11 @@ def kill_main_tree(lease: dict) -> bool:
         if os.name == "nt":
             result = subprocess.run(
                 ["taskkill", "/PID", str(pid), "/T", "/F"],
-                capture_output=True, text=True, timeout=15,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
             if result.returncode != 0:
-                log.error("结束 DLR 进程树失败(pid=%s): %s", pid, result.stderr.strip())
+                log.error("结束 DLR 进程树失败(pid=%s)，退出码=%s", pid, result.returncode)
                 return False
             return True
         os.kill(pid, 9)

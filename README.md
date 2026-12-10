@@ -4,9 +4,9 @@
 
 MonitorSuite 是一套在自己电脑上运行的主播动态和直播监控中心。它把 B站动态、B站直播、抖音直播录制、通知和活动历史放在一个页面里，也保留了 Twitch、年度回顾、Hub 订阅、Robin 和 Edge 联动模块。
 
-当前 Windows 预发行版为 `v1.0.0-beta.3`，包含抖音录制器首次启动退出的修复。
+当前 Windows 预发行版为 `v1.0.0-beta.4`，包含抖音录制器首次启动退出的修复。
 
-[下载 Windows 版（ZIP）](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.3/MonitorSuite-Windows-v1.0.0-beta.3.zip) · [SHA-256 校验文件](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.3/SHA256SUMS.txt) · [发行说明与验收范围](https://github.com/lunarine-labs/MonitorSuite/releases/tag/v1.0.0-beta.3)
+[下载 Windows 版（ZIP）](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.4/MonitorSuite-Windows-v1.0.0-beta.4.zip) · [SHA-256 校验文件](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.4/SHA256SUMS.txt) · [发行说明与验收范围](https://github.com/lunarine-labs/MonitorSuite/releases/tag/v1.0.0-beta.4)
 
 ## 界面截图
 

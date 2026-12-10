@@ -15,3 +15,7 @@
 ## 素材
 
 可在 `dashboard/private-assets` 放置有权使用的 `background-music.flac`，或放置 `robin-pet-avatar.png`、`robin-pet-celestial.png` 以及 `robin-pet-stretch.png`、`robin-pet-scan.png`、`robin-pet-live.png`、`robin-pet-sleep.png`、`robin-pet-night.png`。文件存在时优先使用。未配置时，使用随包附带的背景音和 Robin 线稿。素材仍通过本机或 Hub 受权限控制的原有入口提供。
+
+## 默认联网
+
+Dashboard 的电影彩蛋会访问豆瓣即将上映页面。游戏新闻默认读取 B 站「绝区零」官方账号，上游拒绝请求时可能只显示现有缓存。

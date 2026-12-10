@@ -37,7 +37,10 @@ def _reexec_project_venv():
         try:
             if target.exists() and Path(sys.executable).resolve() != target.resolve():
                 import os
-                os.execv(str(target), [str(target), *sys.argv])
+                args = [str(target), str(Path(__file__).resolve()), *sys.argv[1:]]
+                if os.name == "nt":
+                    raise SystemExit(subprocess.call(args))
+                os.execv(str(target), args)
         except OSError:
             continue
 

@@ -117,7 +117,7 @@ def _hidden_subprocess_options() -> dict[str, Any]:
     return options
 
 
-def _powershell(script: str) -> subprocess.CompletedProcess[str]:
+def _powershell(script: str, *, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     script = '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ' + script
     return subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
@@ -126,24 +126,16 @@ def _powershell(script: str) -> subprocess.CompletedProcess[str]:
         encoding="utf-8",
         errors="replace",
         timeout=90,
+        env=env,
         **_hidden_subprocess_options(),
         check=False,
     )
 
 
 def _recording_guard(scope: str) -> tuple[bool, str]:
-    result = subprocess.run(
-        [
-            "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-            "-File", str(RECORDING_GUARD_SCRIPT), "-Scope", scope,
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=15,
-        **_hidden_subprocess_options(),
-        check=False,
+    result = _powershell(
+        '& $env:MONITORSUITE_CONTROL_SCRIPT -Scope $env:MONITORSUITE_CONTROL_ARGUMENT; exit $LASTEXITCODE',
+        env={**os.environ, "MONITORSUITE_CONTROL_SCRIPT": str(RECORDING_GUARD_SCRIPT), "MONITORSUITE_CONTROL_ARGUMENT": scope},
     )
     if result.returncode == 0:
         return True, ""
@@ -203,17 +195,9 @@ def _write_control_state(
 
 def _run_local_control(action: str) -> tuple[bool, str]:
     mode = {"pause_all_force": "PauseForce", "pause_all": "Pause", "resume_all": "Resume"}[action]
-    result = subprocess.run(
-        [
-            "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-            "-File", str(CONTROL_SCRIPT), "-Mode", mode,
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=120,
-        **_hidden_subprocess_options(),
-        check=False,
+    result = _powershell(
+        '& $env:MONITORSUITE_CONTROL_SCRIPT -Mode $env:MONITORSUITE_CONTROL_ARGUMENT; exit $LASTEXITCODE',
+        env={**os.environ, "MONITORSUITE_CONTROL_SCRIPT": str(CONTROL_SCRIPT), "MONITORSUITE_CONTROL_ARGUMENT": mode},
     )
     if result.returncode == 0:
         return True, "三个监控已恢复" if mode == "Resume" else "三个监控已暂停"

@@ -5,6 +5,7 @@ param(
     [string]$Scope = 'all',
     [string]$DouyinHealthPath = '',
     [string]$BiliHeartbeatPath = '',
+    [switch]$InspectProcesses,
     [switch]$Json
 )
 
@@ -13,7 +14,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $suiteRoot = Split-Path -Parent $PSScriptRoot
-$inspectProcesses = -not $DouyinHealthPath -and -not $BiliHeartbeatPath
+$inspectProcesses = $InspectProcesses.IsPresent -or (-not $DouyinHealthPath -and -not $BiliHeartbeatPath)
 if (-not $DouyinHealthPath) {
     $DouyinHealthPath = Join-Path $suiteRoot 'apps\douyin-recorder\logs\dlr_health.json'
 }

@@ -676,3 +676,12 @@ test("surveys: admin creates, user answers once, results stay admin-only", async
     await runtime.stop();
   }
 });
+
+
+test("notification destination policy rejects reserved and transition IPv6 addresses", () => {
+  for (const host of ["[::]", "[::1]", "[::ffff:7f00:1]", "[64:ff9b::]", "[2002::]",
+    "[fc00::]", "[fe80::1]", "[ff01::1]", "[2001:db8::1]", "[3fff::1]"]) {
+    assert.throws(() => assertSafeUrl(`http://${host}/`), /不允许/);
+  }
+  assert.equal(assertSafeUrl("https://[2606:4700:4700::1111]/").protocol, "https:");
+});

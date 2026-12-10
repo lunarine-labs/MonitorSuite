@@ -18,7 +18,7 @@ import {
   type MotionValue,
 } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import styles from "./annual-rewind-demo/rewind-demo.module.css";
+import styles from "./annual-rewind-layout.module.css";
 
 export type AnnualReportData = {
   year: number;

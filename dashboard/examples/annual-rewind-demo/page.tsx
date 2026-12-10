@@ -20,7 +20,7 @@ import {
   type MotionValue,
 } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import styles from "./rewind-demo.module.css";
+import styles from "../../app/annual-rewind-layout.module.css";
 
 type RewindEvent = {
   id: string;

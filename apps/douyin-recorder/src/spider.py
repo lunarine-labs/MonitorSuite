@@ -971,30 +971,6 @@ def md5(data) -> str:
     return hashlib.md5(data.encode('utf-8')).hexdigest()
 
 
-async def get_token_js(rid: str, did: str, proxy_addr: OptionalStr = None) -> List[str]:
-
-    url = f'https://www.douyu.com/{rid}'
-    html_str = await async_req(url=url, proxy_addr=proxy_addr)
-    result = re.search(r'(vdwdae325w_64we[\s\S]*function ub98484234[\s\S]*?)function', html_str).group(1)
-    func_ub9 = re.sub(r'eval.*?;}', 'strc;}', result)
-    js = execjs.compile(func_ub9)
-    res = js.call('ub98484234')
-
-    t10 = str(int(time.time()))
-    v = re.search(r'v=(\d+)', res).group(1)
-    rb = md5(rid + did + t10 + v)
-
-    func_sign = re.sub(r'return rt;}\);?', 'return rt;}', res)
-    func_sign = func_sign.replace('(function (', 'function sign(')
-    func_sign = func_sign.replace('CryptoJS.MD5(cb).toString()', '"' + rb + '"')
-
-    js = execjs.compile(func_sign)
-    params = js.call('sign', rid, did, t10)
-    params_list = re.findall('=(.*?)(?=&|$)', params)
-    return params_list
-
-
-@trace_error_decorator
 async def get_douyu_info_data(url: str, proxy_addr: OptionalStr = None, cookies: OptionalStr = None) -> dict:
     headers = {
         'User-Agent': 'ios/7.830 (ios 17.0; ; iPhone 15 (A2846/A3089/A3090/A3092))',
@@ -1032,32 +1008,10 @@ async def get_douyu_info_data(url: str, proxy_addr: OptionalStr = None, cookies:
 async def get_douyu_stream_data(rid: str, rate: str = '-1', proxy_addr: OptionalStr = None,
                           cookies: OptionalStr = None) -> dict:
     did = '10000000000000000000000000003306'
-    params_list = await get_token_js(rid, did, proxy_addr=proxy_addr)
-    headers = {
-        'User-Agent': 'ios/7.830 (ios 17.0; ; iPhone 15 (A2846/A3089/A3090/A3092))',
-        'Referer': 'https://m.douyu.com/',
-    }
-    if cookies:
-        headers['Cookie'] = cookies
-
-    data = {
-        'v': params_list[0],
-        'did': params_list[1],
-        'tt': params_list[2],
-        'sign': params_list[3],  # 10分钟有效期
-        'ver': '22011191',
-        'rid': rid,
-        'rate': rate,  # 0蓝光、3超清、2高清、-1默认
-    }
-
-    # app_api = 'https://m.douyu.com/hgapi/livenc/room/getStreamUrl'
-    app_api = f'https://www.douyu.com/lapi/live/getH5Play/{rid}'
-    json_str = await async_req(url=app_api, proxy_addr=proxy_addr, headers=headers, data=data)
-    json_data = json.loads(json_str)
-    return json_data
+    # Community does not execute JavaScript obtained from remote room pages.
+    raise RuntimeError("Community 版已停用斗鱼网页签名取流")
 
 
-@trace_error_decorator
 async def get_yy_stream_data(url: str, proxy_addr: OptionalStr = None, cookies: OptionalStr = None) -> dict:
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36 Edg/121.0.0.0',
@@ -2095,7 +2049,7 @@ async def login_popkontv(
 
     try:
         proxy_addr = utils.handle_proxy_addr(proxy_addr)
-        async with httpx.AsyncClient(proxy=proxy_addr, timeout=20, verify=False) as client:
+        async with httpx.AsyncClient(proxy=proxy_addr, timeout=20) as client:
             response = await client.post(url, json=data, headers=headers)
             response.raise_for_status()
 

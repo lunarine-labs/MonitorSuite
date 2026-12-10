@@ -2041,3 +2041,19 @@ class TestNewReliabilityEdges(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class ToastTextTests(unittest.TestCase):
+    def test_toast_passes_unicode_text_via_environment(self):
+        notifier = object.__new__(blm.LocalNotifier)
+        notifier._logger = mock.Mock()
+        title = "中文 ‘引号’"
+        body = "换行\n'文本'"
+        with mock.patch.object(blm.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            self.assertTrue(notifier._notify_burnttoast(title, body))
+            self.assertTrue(notifier._notify_native(title, body))
+        for args, kwargs in run.call_args_list:
+            self.assertNotIn(title, args[0][-1])
+            self.assertNotIn(body, args[0][-1])
+            self.assertEqual(kwargs["env"]["MONITORSUITE_TOAST_TITLE"], title)
+            self.assertEqual(kwargs["env"]["MONITORSUITE_TOAST_BODY"], body)

@@ -7,6 +7,7 @@ import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -152,7 +153,7 @@ class TwitchApi:
             return self.token
         response = self.session.post(
             "https://id.twitch.tv/oauth2/token",
-            params={"client_id": self.client_id, "client_secret": self.client_secret, "grant_type": "client_credentials"},
+            data={"client_id": self.client_id, "client_secret": self.client_secret, "grant_type": "client_credentials"},
             timeout=20,
         )
         response.raise_for_status()
@@ -316,7 +317,15 @@ def start_recording(config: dict[str, Any], channel: dict[str, Any], display_nam
     login = channel["login"]
     if not config.get("record_enabled", True) or not channel.get("record", True) or login in RECORDERS:
         return
-    directory = Path(str(config.get("record_dir") or BASE_DIR / "recordings")) / display_name
+    root = Path(str(config.get("record_dir") or BASE_DIR / "recordings")).resolve()
+    # Twitch display names are presentation text, never a path.
+    clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", display_name).replace("..", "_").strip(" .")
+    if not clean or re.fullmatch(r"(?i)(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?", clean):
+        clean = login
+    directory = (root / clean).resolve()
+    if directory.parent != root:
+        log.error("拒绝将 Twitch 录制写入录像根目录之外")
+        return
     directory.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     output = directory / f"{login}_{stamp}.ts"
@@ -472,7 +481,7 @@ def run(config_path: Path, once: bool = False) -> int:
             failures = 0
         except Exception as exc:  # keep monitor alive; watchdog handles prolonged failure
             failures += 1
-            log.exception("检测循环失败")
+            log.warning("检测循环失败 (%s, HTTP %s)", type(exc).__name__, getattr(getattr(exc, "response", None), "status_code", None))
             response = getattr(exc, "response", None)
             status_code = getattr(response, "status_code", None)
             response_url = str(getattr(response, "url", "") or "")
@@ -483,7 +492,7 @@ def run(config_path: Path, once: bool = False) -> int:
                 True,
                 "ERROR",
                 states,
-                f"连续失败 {failures} 次：{exc}",
+                f"连续失败 {failures} 次：{type(exc).__name__}",
                 consecutive_failures=failures,
                 last_success_ts=last_success_ts,
                 auth_failed=auth_failed,

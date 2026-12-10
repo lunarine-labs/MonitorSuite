@@ -317,3 +317,23 @@ test("rejects stale previews instead of overwriting external edits", async () =>
     await rm(item.root, { recursive: true, force: true });
   }
 });
+
+
+test("keeps the most recent ten automatic snapshots for a config file", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "snapshot-retention-"));
+  try {
+    let tick = 0;
+    const manager = new ConfigManager({ backupRoot: root, services: {},
+      now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, tick++)) });
+    for (let index = 0; index < 12; index++) {
+      await manager.createBackup({ serviceId: "fixture", sourcePath: path.join(root, "config.json"),
+        content: String(index), operation: "edit", beforeHash: "", afterHash: "" });
+    }
+    const backups = await manager.listBackups();
+    assert.equal(backups.length, 10);
+    assert.equal((await manager.readBackup(backups[0].id)).content, "11");
+    assert.equal((await manager.readBackup(backups.at(-1).id)).content, "2");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
