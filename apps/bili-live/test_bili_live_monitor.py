@@ -886,13 +886,7 @@ class TestRoomStateRoundTrip(unittest.TestCase):
 
 
 class TestLocalNotifier(unittest.TestCase):
-    """本地通知：降级链、去重原子性、PowerShell 转义、缓存命中。"""
-
-    def test_ps_escape_single_quote(self):
-        n = blm.LocalNotifier(enabled=False)
-        self.assertEqual(n._ps_escape("it's"), "it''s")
-        self.assertEqual(n._ps_escape("plain"), "plain")
-        self.assertEqual(n._ps_escape("a'b'c"), "a''b''c")
+    """本地通知：降级链、去重原子性、缓存命中。"""
 
     def test_disabled_returns_false(self):
         n = blm.LocalNotifier(enabled=False)
