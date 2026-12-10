@@ -2,6 +2,8 @@
 
 Robin 手机强提醒器的 Cloudflare 消息中转服务。
 
+升级自建 Robin Relay 时，先在 `services/robin-relay` 执行 `npm run db:remote`，将 `0004_event_broadcast.sql` 应用到远端 D1，再部署新版 Worker。
+
 ## 当前接口
 
 - `GET /health`：服务健康状态。

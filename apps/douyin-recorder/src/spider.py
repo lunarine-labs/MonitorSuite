@@ -1012,6 +1012,7 @@ async def get_douyu_stream_data(rid: str, rate: str = '-1', proxy_addr: Optional
     raise RuntimeError("Community 版已停用斗鱼网页签名取流")
 
 
+@trace_error_decorator
 async def get_yy_stream_data(url: str, proxy_addr: OptionalStr = None, cookies: OptionalStr = None) -> dict:
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36 Edg/121.0.0.0',

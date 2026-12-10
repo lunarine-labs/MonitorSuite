@@ -236,7 +236,7 @@ def windows_process_matches_lease(lease: dict) -> bool:
     try:
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-            capture_output=True, encoding="utf-8", timeout=15,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=15,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         if result.returncode != 0:

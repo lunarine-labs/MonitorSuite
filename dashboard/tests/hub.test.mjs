@@ -685,3 +685,13 @@ test("notification destination policy rejects reserved and transition IPv6 addre
   }
   assert.equal(assertSafeUrl("https://[2606:4700:4700::1111]/").protocol, "https:");
 });
+
+
+test("notification destination policy allows public IPv4 and blocks IPv4-mapped IPv6", () => {
+  for (const host of ["1.1.1.1", "93.184.216.34"]) {
+    assert.equal(assertSafeUrl(`https://${host}/`).hostname, host);
+  }
+  for (const host of ["[::ffff:1.1.1.1]", "[::ffff:127.0.0.1]"]) {
+    assert.throws(() => assertSafeUrl(`https://${host}/`), /不允许/);
+  }
+});
