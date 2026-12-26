@@ -1,3 +1,4 @@
+import { RequestError } from "../http-request.mjs";
 import { createHmac } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
@@ -32,14 +33,14 @@ function unsafeAddress(address) {
 export function assertSafeUrl(urlStr) {
   const url = new URL(urlStr);
   if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) {
-    throw new Error("目标地址只允许无内嵌凭据的 HTTP 或 HTTPS");
+    throw new RequestError("目标地址只允许无内嵌凭据的 HTTP 或 HTTPS");
   }
   const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (/^(localhost|.*\.local|.*\.internal|.*\.localhost)$/i.test(host)) {
-    throw new Error("目标地址不允许指向内网或本地");
+    throw new RequestError("目标地址不允许指向内网或本地");
   }
   if (isIP(host) && unsafeAddress(host)) {
-    throw new Error("目标地址不允许指向内网或本地");
+    throw new RequestError("目标地址不允许指向内网或本地");
   }
   return url;
 }
@@ -52,7 +53,7 @@ async function guardedPost(target, headers, body, signal) {
   const literal = isIP(host);
   const addresses = literal ? [{ address: host, family: literal }] : await lookup(host, { all: true });
   if (!addresses.length || addresses.some(({ address }) => unsafeAddress(address))) {
-    throw new Error("目标地址解析到内网或保留地址，已拒绝");
+    throw new RequestError("目标地址解析到内网或保留地址，已拒绝");
   }
   const pinned = addresses[0];
   const request = url.protocol === "https:" ? httpsRequest : httpRequest;
@@ -93,7 +94,7 @@ export function validateChannelConfig(type, raw) {
   if (type === "ntfy") {
     const topic = String(config.topic || "").trim();
     if (!/^[a-zA-Z0-9_-]{4,64}$/.test(topic)) {
-      throw new Error("ntfy 话题只能是 4-64 位字母、数字、下划线或连字符");
+      throw new RequestError("ntfy 话题只能是 4-64 位字母、数字、下划线或连字符");
     }
     const server = normalizeHttpUrl(config.server || "https://ntfy.sh", "ntfy 服务器", true);
     return { topic, server };
@@ -104,7 +105,7 @@ export function validateChannelConfig(type, raw) {
   if (type === "feishu") {
     const webhook = normalizeHttpUrl(config.webhook, "飞书 Webhook");
     if (!/^https:\/\/open\.(feishu\.cn|larksuite\.com)\//.test(webhook)) {
-      throw new Error("飞书 Webhook 地址不正确");
+      throw new RequestError("飞书 Webhook 地址不正确");
     }
     const secret = String(config.secret || "").trim();
     return secret ? { webhook, secret } : { webhook };
@@ -114,13 +115,13 @@ export function validateChannelConfig(type, raw) {
     const authToken = String(config.authToken || "").trim();
     const from = String(config.from || "").trim();
     const to = String(config.to || "").trim();
-    if (!/^AC[0-9a-zA-Z]{10,64}$/.test(accountSid)) throw new Error("Twilio Account SID 不正确");
-    if (authToken.length < 10) throw new Error("Twilio Auth Token 不正确");
-    if (!/^\+\d{6,15}$/.test(from)) throw new Error("Twilio 发送号码需为 E.164 格式，如 +1xxxxxxxxxx");
-    if (!/^\+\d{6,15}$/.test(to)) throw new Error("接收号码需为 E.164 格式，如 +86xxxxxxxxxxx");
+    if (!/^AC[0-9a-zA-Z]{10,64}$/.test(accountSid)) throw new RequestError("Twilio Account SID 不正确");
+    if (authToken.length < 10) throw new RequestError("Twilio Auth Token 不正确");
+    if (!/^\+\d{6,15}$/.test(from)) throw new RequestError("Twilio 发送号码需为 E.164 格式，如 +1xxxxxxxxxx");
+    if (!/^\+\d{6,15}$/.test(to)) throw new RequestError("接收号码需为 E.164 格式，如 +86xxxxxxxxxxx");
     return { accountSid, authToken, from, to };
   }
-  throw new Error("不支持的通知渠道类型");
+  throw new RequestError("不支持的通知渠道类型");
 }
 
 function normalizeHttpUrl(value, label, guard = false) {
@@ -128,10 +129,10 @@ function normalizeHttpUrl(value, label, guard = false) {
   try {
     url = new URL(String(value || ""));
   } catch {
-    throw new Error(`${label}不是有效的 URL`);
+    throw new RequestError(`${label}不是有效的 URL`);
   }
   if (!["http:", "https:"].includes(url.protocol)) {
-    throw new Error(`${label}只允许 http/https`);
+    throw new RequestError(`${label}只允许 http/https`);
   }
   if (guard) assertSafeUrl(url.href);
   return url.href;

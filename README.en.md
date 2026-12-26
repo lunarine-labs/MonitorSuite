@@ -4,9 +4,9 @@
 
 MonitorSuite is a Windows dashboard for monitoring creator activity and live streams on your own computer. It brings Bilibili posts and live streams, Douyin recording, notifications, and activity history into one place. Optional modules include Twitch monitoring, annual recaps, Hub subscriptions, Robin Relay, and an Edge integration.
 
-The current Windows pre-release is `v1.0.0-beta.4`. It fixes an issue where the Douyin recorder could exit on first launch.
+The current Windows pre-release is `v1.0.0-beta.5`. It updates the dashboard and Robin dependencies and fixes a case where a timed-out Douyin post-recording script could leave child processes running.
 
-[Download for Windows (ZIP)](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.4/MonitorSuite-Windows-v1.0.0-beta.4.zip) · [SHA-256 checksum](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.4/SHA256SUMS.txt) · [Release notes and verification scope (Chinese)](https://github.com/lunarine-labs/MonitorSuite/releases/tag/v1.0.0-beta.4)
+[Download for Windows (ZIP)](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.5/MonitorSuite-Windows-v1.0.0-beta.5.zip) · [SHA-256 checksum](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.5/SHA256SUMS.txt) · [Release notes and verification scope (Chinese)](https://github.com/lunarine-labs/MonitorSuite/releases/tag/v1.0.0-beta.5)
 
 ![MonitorSuite V1 project preview in light mode](docs/screenshots/project-preview-v1-light.png)
 
@@ -40,4 +40,4 @@ Background tasks run on demand under the current Windows user. Run the start com
 - The Bilibili game-news feed may reject requests from the current network. The dashboard reports an upstream failure, retains cached news when available, and offers a retry.
 - The first health check can show a warning while background processes are starting. The state refreshes once those processes are ready.
 
-MonitorSuite is maintained by Lunarine Labs. See the [Beta 3 release notes](RELEASE.md) for this release. For source builds or optional modules, see [release maintenance](docs/releasing.md) and [optional services](docs/optional-services.md). See [LICENSE](LICENSE) and [NOTICE](NOTICE.md) for code and bundled assets.
+MonitorSuite is maintained by Lunarine Labs. See the [Beta 5 release notes](RELEASE.md) for this release. For source builds or optional modules, see [release maintenance](docs/releasing.md) and [optional services](docs/optional-services.md). See [LICENSE](LICENSE) and [NOTICE](NOTICE.md) for code and bundled assets.

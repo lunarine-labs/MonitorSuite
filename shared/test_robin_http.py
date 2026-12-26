@@ -1,5 +1,6 @@
 import json
 import importlib
+import ssl
 import sys
 import tempfile
 import threading
@@ -9,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from robin_http import request_json
+from robin_http import _https_context, request_json
 from robin_relay_outbox import RelayOutbox
 
 
@@ -39,6 +40,12 @@ class RobinHttpTests(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
         cls.thread.join(timeout=2)
+
+    def test_https_requires_modern_tls_and_checks_host_and_certificate(self):
+        context = _https_context()
+        self.assertGreaterEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
 
     def test_json_post_stays_in_process(self):
         result = request_json(

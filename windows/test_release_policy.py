@@ -2,9 +2,10 @@ import hashlib
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
-from build_release import verify_archive
+from build_release import regular_files, verify_archive
 from release_policy import checked_path, check_paths, check_source_path, scan
 
 
@@ -29,6 +30,18 @@ class ReleasePolicyTests(unittest.TestCase):
         for value in (b"C:" + b"/Users/qa-private/path", b"ghp_" + b"X" * 36, b"qa@" + b"private.local"):
             with self.assertRaises(ValueError):
                 scan("demo.py", value)
+
+    def test_unreadable_build_files_are_not_silently_omitted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with self.assertRaises(FileNotFoundError):
+                list(regular_files(root / "absent"))
+            chunk = root / "chunk.js"
+            chunk.write_text("export default 1", encoding="utf-8")
+            self.assertEqual(list(regular_files(root)), [chunk])
+            with mock.patch.object(Path, "stat", side_effect=OSError("path too long")):
+                with self.assertRaisesRegex(OSError, "path too long"):
+                    list(regular_files(root))
 
     def test_zip_rejects_missing_extra_and_changed_members(self):
         with tempfile.TemporaryDirectory() as folder:

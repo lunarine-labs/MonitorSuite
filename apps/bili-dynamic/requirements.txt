@@ -3,5 +3,5 @@ PyYAML==6.0.3
 psutil==7.2.2
 pydantic==2.13.4
 pycryptodome==3.23.0
-qrcode[pil]
+qrcode[png]==8.3.1
 tzdata

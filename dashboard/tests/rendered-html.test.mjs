@@ -5,21 +5,10 @@ import test from "node:test";
 async function render() {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
   workerUrl.searchParams.set("test", String(process.pid) + "-" + Date.now());
-  const { default: worker } = await import(workerUrl.href);
-  return worker.fetch(
-    new Request("http://127.0.0.1:13000/", {
-      headers: { accept: "text/html" },
-    }),
-    {
-      ASSETS: {
-        fetch: async () => new Response("Not found", { status: 404 }),
-      },
-    },
-    {
-      waitUntil() {},
-      passThroughOnException() {},
-    },
-  );
+  const { default: handleRequest } = await import(workerUrl.href);
+  return handleRequest(new Request("http://127.0.0.1:13000/", {
+    headers: { accept: "text/html" },
+  }));
 }
 
 test("renders the finished local monitor center", async () => {

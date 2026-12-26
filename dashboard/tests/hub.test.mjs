@@ -195,16 +195,53 @@ test("honeypot email gets roasted and feedback lands in the admin list", async (
     assert.equal(store.userByEmail("bait@example.com"), null);
 
     // 留言：匿名可提交，管理员能看到并删除。
-    assert.equal((await post("/api/feedback", { message: "你好，这是一条测试留言", replyTo: "visitor@example.com" })).status, 200);
+    assert.equal((await post("/api/feedback", { message: "你好，<测试> & 留言", replyTo: "visitor@example.com" })).status, 200);
     assert.equal((await post("/api/feedback", { message: "短" })).status, 400);
     const admin = await post("/api/auth/register", { email: "admin@example.com", password: "password1", consent: true });
     const cookie = String(admin.headers.get("set-cookie") || "").split(";")[0];
-    const list = await (await fetch(base + "/api/admin/feedback", { headers: { Cookie: cookie } })).json();
+    const feedback = await fetch(base + "/api/admin/feedback", { headers: { Cookie: cookie } });
+    assert.match(feedback.headers.get("content-type"), /^application\/json/);
+    assert.equal(feedback.headers.get("x-content-type-options"), "nosniff");
+    const raw = await feedback.text();
+    assert.equal(Number(feedback.headers.get("content-length")), Buffer.byteLength(raw));
+    assert.doesNotMatch(raw, /[<>&]/);
+    const list = JSON.parse(raw);
+    assert.equal(list.feedback[0].message, "你好，<测试> & 留言");
     assert.equal(list.feedback.length, 1);
     assert.equal(list.feedback[0].reply_to, "visitor@example.com");
     const removed = await fetch(base + `/api/admin/feedback/${list.feedback[0].id}`, { method: "DELETE", headers: { Cookie: cookie } });
     assert.equal(removed.status, 200);
+
+    store.listFeedback = () => { throw new Error("internal storage detail"); };
+    const unavailable = await fetch(base + "/api/admin/feedback", { headers: { Cookie: cookie } });
+    assert.equal(unavailable.status, 500);
+    assert.equal(unavailable.headers.get("content-type"), "application/json; charset=utf-8");
+    assert.doesNotMatch(await unavailable.text(), /internal storage detail/);
   } finally {
+    await runtime.stop();
+  }
+});
+
+test("Hub rejects malformed and oversized input before handling feedback", async () => {
+  const previousPort = process.env.HUB_PORT;
+  const runtime = createHubRuntime({
+    store: new HubStore(":memory:").init(),
+    startPoller: false,
+    allowedOrigins: [],
+  });
+  process.env.HUB_PORT = "0";
+  try {
+    const base = await runtime.start();
+    for (const [body, status] of [['{"incomplete":', 400], ["null", 400], ["x".repeat(262145), 413]]) {
+      const invalid = await fetch(base + "/api/feedback", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body,
+      });
+      assert.equal(invalid.status, status);
+      assert.doesNotMatch(await invalid.text(), /incomplete|SyntaxError/);
+    }
+  } finally {
+    if (previousPort === undefined) delete process.env.HUB_PORT;
+    else process.env.HUB_PORT = previousPort;
     await runtime.stop();
   }
 });
