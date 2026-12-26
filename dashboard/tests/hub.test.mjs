@@ -203,6 +203,7 @@ test("honeypot email gets roasted and feedback lands in the admin list", async (
     assert.match(feedback.headers.get("content-type"), /^application\/json/);
     assert.equal(feedback.headers.get("x-content-type-options"), "nosniff");
     const raw = await feedback.text();
+    assert.equal(Number(feedback.headers.get("content-length")), Buffer.byteLength(raw));
     assert.doesNotMatch(raw, /[<>&]/);
     const list = JSON.parse(raw);
     assert.equal(list.feedback[0].message, "你好，<测试> & 留言");
@@ -214,6 +215,7 @@ test("honeypot email gets roasted and feedback lands in the admin list", async (
     store.listFeedback = () => { throw new Error("internal storage detail"); };
     const unavailable = await fetch(base + "/api/admin/feedback", { headers: { Cookie: cookie } });
     assert.equal(unavailable.status, 500);
+    assert.equal(unavailable.headers.get("content-type"), "application/json; charset=utf-8");
     assert.doesNotMatch(await unavailable.text(), /internal storage detail/);
   } finally {
     await runtime.stop();

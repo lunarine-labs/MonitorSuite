@@ -182,7 +182,6 @@ export function createHubRuntime({
   function corsHeaders(origin) {
     const headers = {
       "Cache-Control": "no-store",
-      "Content-Type": "application/json; charset=utf-8",
       "X-Content-Type-Options": "nosniff",
     };
     if (origin && originSet.has(origin)) {
@@ -194,10 +193,18 @@ export function createHubRuntime({
   }
 
   function send(res, status, value, origin, extraHeaders = {}) {
-    res.writeHead(status, { ...corsHeaders(origin), ...extraHeaders });
-    // Keep error text and user messages safe if a client embeds the JSON in HTML.
-    const json = JSON.stringify(value);
-    res.end(json?.replaceAll("<", "\\u003c").replaceAll(">", "\\u003e").replaceAll("&", "\\u0026"));
+    // Serialize before committing headers so a serialization failure can still
+    // use the generic error response. Keep metadata independent of caller headers.
+    const json = JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (char) =>
+      "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
+    const body = Buffer.from(json, "utf8");
+    for (const [key, header] of Object.entries({ ...corsHeaders(origin), ...extraHeaders })) {
+      res.setHeader(key, header);
+    }
+    res.statusCode = status;
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Content-Length", body.length);
+    res.end(body);
   }
 
   async function sendFeatureAsset(req, res, asset, origin) {
@@ -210,8 +217,6 @@ export function createHubRuntime({
       "Content-Type": asset.type,
       Vary: "Cookie, Origin",
     };
-    delete shared["Content-Type"];
-    shared["Content-Type"] = asset.type;
 
     if (range) {
       const match = /^bytes=(\d*)-(\d*)$/.exec(range);
