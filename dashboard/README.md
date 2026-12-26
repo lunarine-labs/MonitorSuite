@@ -81,7 +81,6 @@ LocalMonitorCenter/
 ├─ scripts/                   启动与验证脚本
 ├─ tests/                     隔离的配置、回滚、修复和渲染测试
 ├─ var/                       本机备份与审计日志（不进版本库）
-├─ start-monitor-center.bat   明显的一键入口
 └─ README.md                  本说明
 ```
 

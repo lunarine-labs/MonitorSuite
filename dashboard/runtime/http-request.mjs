@@ -2,6 +2,8 @@ export class RequestError extends Error {
   constructor(message, status = 400) {
     super(message);
     this.status = status;
+    // Only explicitly authored request errors may expose a message in Hub responses.
+    this.publicMessage = message;
   }
 }
 

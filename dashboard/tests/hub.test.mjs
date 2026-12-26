@@ -210,7 +210,36 @@ test("honeypot email gets roasted and feedback lands in the admin list", async (
     assert.equal(list.feedback[0].reply_to, "visitor@example.com");
     const removed = await fetch(base + `/api/admin/feedback/${list.feedback[0].id}`, { method: "DELETE", headers: { Cookie: cookie } });
     assert.equal(removed.status, 200);
+
+    store.listFeedback = () => { throw new Error("internal storage detail"); };
+    const unavailable = await fetch(base + "/api/admin/feedback", { headers: { Cookie: cookie } });
+    assert.equal(unavailable.status, 500);
+    assert.doesNotMatch(await unavailable.text(), /internal storage detail/);
   } finally {
+    await runtime.stop();
+  }
+});
+
+test("Hub rejects malformed and oversized input before handling feedback", async () => {
+  const previousPort = process.env.HUB_PORT;
+  const runtime = createHubRuntime({
+    store: new HubStore(":memory:").init(),
+    startPoller: false,
+    allowedOrigins: [],
+  });
+  process.env.HUB_PORT = "0";
+  try {
+    const base = await runtime.start();
+    for (const [body, status] of [['{"incomplete":', 400], ["null", 400], ["x".repeat(262145), 413]]) {
+      const invalid = await fetch(base + "/api/feedback", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body,
+      });
+      assert.equal(invalid.status, status);
+      assert.doesNotMatch(await invalid.text(), /incomplete|SyntaxError/);
+    }
+  } finally {
+    if (previousPort === undefined) delete process.env.HUB_PORT;
+    else process.env.HUB_PORT = previousPort;
     await runtime.stop();
   }
 });

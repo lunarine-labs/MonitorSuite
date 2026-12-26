@@ -1,3 +1,4 @@
+import { RequestError, readRequestBody } from "./http-request.mjs";
 import { localAssetPath } from "./local-assets.mjs";
 import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
@@ -238,15 +239,15 @@ export function createHubRuntime({
   }
 
   async function readBody(req) {
-    const chunks = [];
-    let size = 0;
-    for await (const chunk of req) {
-      size += chunk.length;
-      if (size > BODY_LIMIT) throw new Error("请求内容过大");
-      chunks.push(chunk);
+    const raw = await readRequestBody(req, BODY_LIMIT);
+    if (!raw) return {};
+    try {
+      const body = JSON.parse(raw.toString("utf8"));
+      if (body && typeof body === "object" && !Array.isArray(body)) return body;
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
     }
-    if (!chunks.length) return {};
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    throw new RequestError("请提交有效的 JSON 对象");
   }
 
   function clientIp(req) {
@@ -263,9 +264,7 @@ export function createHubRuntime({
   function requireUser(req) {
     const auth = userFromRequest(store, req.headers.cookie);
     if (!auth) {
-      const error = new Error("请先登录");
-      error.status = 401;
-      throw error;
+      throw new RequestError("请先登录", 401);
     }
     return auth;
   }
@@ -283,18 +282,16 @@ export function createHubRuntime({
   function requireAdmin(req) {
     const auth = requireUser(req);
     if (!isAdmin(auth.user)) {
-      const error = new Error("无权限");
-      error.status = 403;
-      throw error;
+      throw new RequestError("无权限", 403);
     }
     return auth;
   }
 
   function validateTarget(body) {
     const kind = String(body.kind || "");
-    if (!["live", "dynamic"].includes(kind)) throw new Error("类型只能是 live 或 dynamic");
+    if (!["live", "dynamic"].includes(kind)) throw new RequestError("类型只能是 live 或 dynamic");
     const key = String(body.key || "").trim();
-    if (!/^\d{1,20}$/.test(key)) throw new Error(kind === "live" ? "房间号只能是数字" : "UID 只能是数字");
+    if (!/^\d{1,20}$/.test(key)) throw new RequestError(kind === "live" ? "房间号只能是数字" : "UID 只能是数字");
     const name = String(body.name || "").trim().slice(0, 60);
     return { kind, key, name };
   }
@@ -303,20 +300,20 @@ export function createHubRuntime({
   // 数量、长度全部在服务端限死，不信任前端。
   function validateSurvey(body) {
     const title = String(body.title || "").trim();
-    if (title.length < 2 || title.length > 100) throw new Error("问卷标题需为 2-100 字");
+    if (title.length < 2 || title.length > 100) throw new RequestError("问卷标题需为 2-100 字");
     const raw = Array.isArray(body.questions) ? body.questions : [];
-    if (raw.length < 1 || raw.length > 10) throw new Error("题目数量需为 1-10 道");
+    if (raw.length < 1 || raw.length > 10) throw new RequestError("题目数量需为 1-10 道");
     const questions = raw.map((item) => {
       const text = String(item?.text || "").trim();
-      if (text.length < 2 || text.length > 200) throw new Error("每道题题干需为 2-200 字");
+      if (text.length < 2 || text.length > 200) throw new RequestError("每道题题干需为 2-200 字");
       const type = String(item?.type || "");
-      if (!["rating", "choice", "text"].includes(type)) throw new Error("题型只能是 rating/choice/text");
+      if (!["rating", "choice", "text"].includes(type)) throw new RequestError("题型只能是 rating/choice/text");
       if (type !== "choice") return { text, type };
       const options = (Array.isArray(item?.options) ? item.options : [])
         .map((option) => String(option || "").trim())
         .filter(Boolean);
-      if (options.length < 2 || options.length > 8) throw new Error("单选题需要 2-8 个选项");
-      if (options.some((option) => option.length > 50)) throw new Error("选项文字最多 50 字");
+      if (options.length < 2 || options.length > 8) throw new RequestError("单选题需要 2-8 个选项");
+      if (options.some((option) => option.length > 50)) throw new RequestError("选项文字最多 50 字");
       return { text, type, options };
     });
     return { title, questions };
@@ -325,19 +322,19 @@ export function createHubRuntime({
   // 校验一份答卷是否和题目对得上
   function validateSurveyAnswers(questions, rawAnswers) {
     const answers = Array.isArray(rawAnswers) ? rawAnswers : [];
-    if (answers.length !== questions.length) throw new Error("请回答全部题目");
+    if (answers.length !== questions.length) throw new RequestError("请回答全部题目");
     return questions.map((question, index) => {
       const value = String(answers[index] ?? "").trim();
       if (question.type === "rating") {
-        if (!/^[1-5]$/.test(value)) throw new Error(`第 ${index + 1} 题请选 1-5 分`);
+        if (!/^[1-5]$/.test(value)) throw new RequestError(`第 ${index + 1} 题请选 1-5 分`);
         return value;
       }
       if (question.type === "choice") {
-        if (!question.options.includes(value)) throw new Error(`第 ${index + 1} 题请选择一个选项`);
+        if (!question.options.includes(value)) throw new RequestError(`第 ${index + 1} 题请选择一个选项`);
         return value;
       }
-      if (!value) throw new Error(`第 ${index + 1} 题还没填写`);
-      if (value.length > 500) throw new Error(`第 ${index + 1} 题最多 500 字`);
+      if (!value) throw new RequestError(`第 ${index + 1} 题还没填写`);
+      if (value.length > 500) throw new RequestError(`第 ${index + 1} 题最多 500 字`);
       return value;
     });
   }
@@ -419,8 +416,8 @@ export function createHubRuntime({
         } catch (error) {
           // "密码对但还缺动态密码"是正常交互，不计入锁定配额。
           if (!error.softFail) loginFailLimiter.allow(emailKey);
-          if (error.totpRequired) {
-            return send(res, error.status || 400, { error: error.message, totpRequired: true }, origin);
+          if (error instanceof RequestError && error.totpRequired) {
+            return send(res, error.status, { error: error.publicMessage, totpRequired: true }, origin);
           }
           throw error;
         }
@@ -449,9 +446,7 @@ export function createHubRuntime({
       if ((req.method === "GET" || req.method === "HEAD") && featureAsset) {
         const { user } = requireUser(req);
         if (!user[featureAsset.permission]) {
-          const error = new Error("该功能尚未获得管理员批准");
-          error.status = 403;
-          throw error;
+          throw new RequestError("该功能尚未获得管理员批准", 403);
         }
         return await sendFeatureAsset(req, res, featureAsset, origin);
       }
@@ -462,7 +457,7 @@ export function createHubRuntime({
         if (req.method === "PUT") {
           const body = await readBody(req);
           const cookie = String(body.cookie || "").trim();
-          if (cookie.length < 10 || cookie.length > 8192) throw new Error("Cookie 长度不合法");
+          if (cookie.length < 10 || cookie.length > 8192) throw new RequestError("Cookie 长度不合法");
           store.putCredential(user.id, "bili_cookie", encryptField(cookie));
           return send(res, 200, { ok: true, hasCookie: true }, origin);
         }
@@ -479,16 +474,16 @@ export function createHubRuntime({
           return send(res, 200, { targets: store.listTargets(user.id) }, origin);
         }
         if (req.method === "POST") {
-          if (store.countTargets(user.id) >= maxTargets) throw new Error(`订阅目标已达上限（${maxTargets} 个）`);
+          if (store.countTargets(user.id) >= maxTargets) throw new RequestError(`订阅目标已达上限（${maxTargets} 个）`);
           const target = validateTarget(await readBody(req));
           if (target.kind === "dynamic" && !store.getCredential(user.id, "bili_cookie")) {
-            throw new Error("请先配置B站Cookie，再添加动态目标；未配置时无法检测动态");
+            throw new RequestError("请先配置B站Cookie，再添加动态目标；未配置时无法检测动态");
           }
           try {
             const row = store.addTarget(user.id, target);
             return send(res, 200, { target: row }, origin);
           } catch (error) {
-            if (String(error.message).includes("UNIQUE")) throw new Error("该目标已存在");
+            if (String(error.message).includes("UNIQUE")) throw new RequestError("该目标已存在");
             throw error;
           }
         }
@@ -507,10 +502,10 @@ export function createHubRuntime({
           return send(res, 200, { channels: store.listChannels(user.id), types: CHANNEL_TYPES }, origin);
         }
         if (req.method === "POST") {
-          if (store.countChannels(user.id) >= maxChannels) throw new Error(`通知渠道已达上限（${maxChannels} 个）`);
+          if (store.countChannels(user.id) >= maxChannels) throw new RequestError(`通知渠道已达上限（${maxChannels} 个）`);
           const body = await readBody(req);
           const type = String(body.type || "");
-          if (!CHANNEL_TYPES.includes(type)) throw new Error("不支持的通知渠道类型");
+          if (!CHANNEL_TYPES.includes(type)) throw new RequestError("不支持的通知渠道类型");
           const config = validateChannelConfig(type, body.config);
           const row = store.addChannel(user.id, { type, encConfig: encryptField(JSON.stringify(config)) });
           return send(res, 200, { channel: row }, origin);
@@ -549,9 +544,9 @@ export function createHubRuntime({
           return send(res, 400, { error: "当前密码不正确" }, origin);
         }
         const nextPassword = String(body.newPassword || "");
-        if (nextPassword.length < 8) throw new Error("新密码至少 8 位");
-        if (nextPassword.length > 200) throw new Error("新密码过长");
-        if (nextPassword === String(body.currentPassword || "")) throw new Error("新密码不能与当前密码相同");
+        if (nextPassword.length < 8) throw new RequestError("新密码至少 8 位");
+        if (nextPassword.length > 200) throw new RequestError("新密码过长");
+        if (nextPassword === String(body.currentPassword || "")) throw new RequestError("新密码不能与当前密码相同");
         store.setPasswordHash(user.id, await hashPassword(nextPassword));
         const removed = store.deleteOtherSessions(user.id, token);
         logger.log("password changed for user:", user.id);
@@ -572,7 +567,7 @@ export function createHubRuntime({
       // ---- TOTP two-factor (手机验证器动态密码) ----
       if (req.method === "POST" && pathName === "/api/me/totp/setup") {
         const { user } = requireUser(req);
-        if (user.totpEnabled) throw new Error("动态密码已启用，如需重置请先关闭");
+        if (user.totpEnabled) throw new RequestError("动态密码已启用，如需重置请先关闭");
         const secret = generateTotpSecret();
         store.setTotpSecret(user.id, encryptField(secret));
         // secret 只在这一次响应里以明文返回，落库的是加密块。
@@ -582,8 +577,8 @@ export function createHubRuntime({
         const { user } = requireUser(req);
         const body = await readBody(req);
         const row = store.userById(user.id);
-        if (!row?.totp_secret) throw new Error("请先生成密钥并在验证器中添加");
-        if (!verifyTotp(decryptField(row.totp_secret), body.code)) throw new Error("动态密码不正确，请确认验证器已扫描最新密钥");
+        if (!row?.totp_secret) throw new RequestError("请先生成密钥并在验证器中添加");
+        if (!verifyTotp(decryptField(row.totp_secret), body.code)) throw new RequestError("动态密码不正确，请确认验证器已扫描最新密钥");
         store.setTotpEnabled(user.id, true);
         logger.log("totp enabled for user:", user.id);
         return send(res, 200, { ok: true, totpEnabled: true }, origin);
@@ -594,7 +589,7 @@ export function createHubRuntime({
         const row = store.userById(user.id);
         // 关闭也要验一次动态密码：防止会话被盗后被人默默解除两步验证。
         if (row?.totp_enabled && !verifyTotp(decryptField(row.totp_secret), body.code)) {
-          throw new Error("动态密码不正确，无法关闭两步验证");
+          throw new RequestError("动态密码不正确，无法关闭两步验证");
         }
         store.setTotpEnabled(user.id, false);
         logger.log("totp disabled for user:", user.id);
@@ -608,8 +603,8 @@ export function createHubRuntime({
         const captcha = await verifyTurnstile(body.turnstileToken, clientIp(req));
         if (!captcha.ok) return send(res, 400, { error: captcha.error }, origin);
         const message = String(body.message || "").trim();
-        if (message.length < 5) throw new Error("留言内容至少 5 个字");
-        if (message.length > 2000) throw new Error("留言内容过长（最多 2000 字）");
+        if (message.length < 5) throw new RequestError("留言内容至少 5 个字");
+        if (message.length > 2000) throw new RequestError("留言内容过长（最多 2000 字）");
         const replyTo = String(body.replyTo || "").trim().slice(0, 254);
         store.addFeedback({ replyTo, message, clientIp: clientIp(req) });
         logger.log("feedback received from:", clientIp(req));
@@ -635,11 +630,11 @@ export function createHubRuntime({
         if (req.method === "POST") {
           const body = await readBody(req);
           const kind = String(body.kind || "");
-          if (!["access", "premium"].includes(kind)) throw new Error("邀请码类型不正确");
+          if (!["access", "premium"].includes(kind)) throw new RequestError("邀请码类型不正确");
           const maxUses = Number(body.maxUses || 1);
           const validDays = Number(body.validDays || 30);
-          if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 10000) throw new Error("使用次数需为 1 到 10000");
-          if (!Number.isInteger(validDays) || validDays < 1 || validDays > 3650) throw new Error("有效天数需为 1 到 3650");
+          if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 10000) throw new RequestError("使用次数需为 1 到 10000");
+          if (!Number.isInteger(validDays) || validDays < 1 || validDays > 3650) throw new RequestError("有效天数需为 1 到 3650");
           const expiresAt = new Date(Date.now() + validDays * 86400000).toISOString();
           const invite = store.createInvite({ kind, maxUses, expiresAt, createdBy: user.id });
           return send(res, 200, { invite }, origin);
@@ -701,7 +696,7 @@ export function createHubRuntime({
         try {
           store.addSurveyResponse(survey.id, user.id, JSON.stringify(answers));
         } catch (error) {
-          if (String(error.message).includes("UNIQUE")) throw new Error("你已经填过这份问卷了，谢谢！");
+          if (String(error.message).includes("UNIQUE")) throw new RequestError("你已经填过这份问卷了，谢谢！");
           throw error;
         }
         logger.log("survey response received:", survey.id, user.id);
@@ -793,8 +788,12 @@ export function createHubRuntime({
 
       return send(res, 404, { error: "接口不存在" }, origin);
     } catch (error) {
-      if (!error.status) logger.debug("request error:", error.message || error);
-      return send(res, error.status || 400, { error: error.message || "请求失败" }, origin);
+      if (error instanceof RequestError) {
+        return send(res, error.status, { error: error.publicMessage }, origin,
+          error.status === 413 ? { Connection: "close" } : {});
+      }
+      logger.error("Hub request failed", error?.name || "Error");
+      return send(res, 500, { error: "服务暂时不可用，请稍后重试" }, origin);
     }
   }
 
@@ -824,8 +823,9 @@ export function createHubRuntime({
     }, SESSION_CLEANUP_MS);
     cleanupTimer.unref?.();
     if (startPoller) activePoller.start();
-    logger.log(`MonitorHub API listening on ${host}:${port}`);
-    return `http://${host}:${port}`;
+    const listeningPort = server.address().port;
+    logger.log(`MonitorHub API listening on ${host}:${listeningPort}`);
+    return `http://${host}:${listeningPort}`;
   }
 
   async function stop() {
