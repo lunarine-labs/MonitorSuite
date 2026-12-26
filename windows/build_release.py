@@ -88,13 +88,20 @@ def make_zip(destination):
     environment = {k: v for k, v in os.environ.items() if not k.upper().startswith(
         ("VITE_", "NEXT_PUBLIC_", "MONITORSUITE_", "CLOUDFLARE_", "WRANGLER_", "HUB_"))}
     environment["WRANGLER_SEND_METRICS"] = "false"
-    with tempfile.TemporaryDirectory(prefix="monitorsuite-release-") as work:
+    # npm files can exceed MAX_PATH in a nested TEMP directory. Use
+    # extended paths for Python I/O (including TemporaryDirectory cleanup),
+    # but give npm.cmd a normal drive path as its working directory.
+    parent = Path(tempfile.gettempdir()).resolve()
+    extended = os.name == "nt" and len(parent.drive) == 2
+    prefix = "\\\\?\\" if extended else ""
+    with tempfile.TemporaryDirectory(prefix="ms-build-", dir=prefix + str(parent)) as work:
         build = Path(work) / "build"
         staging = Path(work) / "staging"
         stage_files(build, files, [name for name in files if name.startswith("dashboard/")])
         dashboard = build / "dashboard"
-        subprocess.run([npm, "ci", "--no-audit", "--no-fund"], cwd=dashboard, env=environment, check=True)
-        subprocess.run([npm, "run", "build"], cwd=dashboard, env=environment, check=True)
+        npm_cwd = str(dashboard).removeprefix(prefix)
+        subprocess.run([npm, "ci", "--no-audit", "--no-fund"], cwd=npm_cwd, env=environment, check=True)
+        subprocess.run([npm, "run", "build"], cwd=npm_cwd, env=environment, check=True)
         stage_files(staging, files, runtime)
         for name, file in generated_files(build):
             target = staging / name

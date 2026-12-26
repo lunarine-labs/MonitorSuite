@@ -4,27 +4,19 @@
 
 一个只在本机运行的统一监控与受控配置中心。它整合了原来的三套监控面板思路，但不接管、注册、启用或改写现有 Windows 计划任务。
 
-## 一键启动
+## 本机启动
 
-双击根目录的 `start-monitor-center.bat`，然后打开：
+Windows 版在项目根目录双击 `Start-MonitorSuite.cmd`。启动成功后打开 [本机监控中心](http://127.0.0.1:13000/)。首次安装、正常停止和升级见 [Windows 使用说明](../docs/windows.md)。
 
-```text
-http://127.0.0.1:13000
-```
+从源码开发时，在 `dashboard` 目录使用 Node.js 24 和 `npm ci`。执行 `npm test` 构建并测试本机面板，`npm run typecheck` 检查类型。独立的 Dashboard 工具链最低需要 Node.js 22.19，Windows 安装程序要求 Node.js 24 或兼容的更高版本。
 
-也可以在 PowerShell 中运行：
-
-```powershell
-npm run center
-```
-
-第一次迁移到其他电脑时需要 Node.js 22.13 或更高版本，并先执行一次 `npm install`。当前电脑的依赖已经安装完成。
+- `npm run build` 为 Windows 的 Node.js 服务生成 `dist/client` 和 `dist/server`。
+- `npm run build:worker` 只为可选的 Cloudflare 环境生成 `.cloudflare/output`，不执行部署。
+- `npm run center` 只启动本机面板服务。已有 Community 任务占用端口时请使用已启动的页面。
 
 ## 页面包含什么
 
 年度报告新版预览：`/annual-story`（可带 `?year=2026`）。自然滚动的年度刊物设计，读取现有年度 API；旧报告内有“新版预览”入口，经典、倒带等原版本保持不变。当前是隔离的视觉候选，不修改统计口径或监控逻辑。
-
-工业 HUD 风格样片：`/annual-terminal-demo`。参考地形扫描与工业档案视觉，使用原创 SVG 地形、滚动镜头和可切换档案。数据明确为演示，不写入真实历史，不替换正式报告；支持减少动态效果。
 
 - 三套服务的进程、PID、心跳年龄、业务指标和看门狗真实性复核。
 - 页面在线时约 2 秒一次轻量读取，无页面连接时降为约 10 秒；独立深度复核默认约 120 秒，也可在页面手动触发。
