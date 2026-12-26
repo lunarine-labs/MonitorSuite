@@ -962,14 +962,34 @@ def run_script(command: str, *, timeout_seconds: int = 1800) -> None:
             except subprocess.TimeoutExpired:
                 logger.error(f'录制后自定义脚本超时（{timeout_seconds}秒），正在停止该脚本')
                 if os.name == 'nt':
-                    try:
-                        subprocess.run(
-                            ['taskkill.exe', '/PID', str(process.pid), '/T', '/F'],
-                            capture_output=True, timeout=5, creationflags=get_hidden_creationflags(os_type),
-                        )
-                    except (OSError, subprocess.TimeoutExpired) as error:
-                        logger.warning(f'停止自定义脚本子进程失败: {error}')
-                    process.kill()
+                    # Keep the identities before taskkill: a partial failure may
+                    # terminate cmd.exe while leaving the script running.
+                    children = []
+                    if process.poll() is None:
+                        try:
+                            children = psutil.Process(process.pid).children(recursive=True)
+                        except psutil.NoSuchProcess:
+                            pass
+                        except psutil.Error as error:
+                            logger.warning(f'未能确认自定义脚本的子进程: {error}')
+                    if process.poll() is None:
+                        try:
+                            subprocess.run(
+                                ['taskkill.exe', '/PID', str(process.pid), '/T', '/F'],
+                                capture_output=True, timeout=5, check=True,
+                                creationflags=get_hidden_creationflags(os_type),
+                            )
+                        except (OSError, subprocess.SubprocessError) as error:
+                            logger.warning(f'系统未能停止自定义脚本进程树，尝试逐个停止: {error}')
+                            # psutil checks creation time before killing a PID.
+                            for child in reversed(children):
+                                try:
+                                    child.kill()
+                                except psutil.NoSuchProcess:
+                                    pass
+                                except psutil.Error as child_error:
+                                    logger.warning(f'未能停止自定义脚本子进程: {child_error}')
+                            process.kill()
                 else:
                     try:
                         os.killpg(process.pid, signal.SIGKILL)

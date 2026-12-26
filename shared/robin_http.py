@@ -16,6 +16,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 
+def _https_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
 def _recv_exact(stream: socket.socket, size: int) -> bytes:
     chunks: list[bytes] = []
     remaining = size
@@ -103,13 +109,13 @@ def request_json(
                 socks_proxy[0], socks_proxy[1], parsed.hostname, port, timeout
             )
             if parsed.scheme == "https":
-                raw_stream = ssl.create_default_context().wrap_socket(
+                raw_stream = _https_context().wrap_socket(
                     raw_stream, server_hostname=parsed.hostname
                 )
             connection = http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
             connection.sock = raw_stream
         elif parsed.scheme == "https":
-            connection = http.client.HTTPSConnection(parsed.hostname, port, timeout=timeout)
+            connection = http.client.HTTPSConnection(parsed.hostname, port, timeout=timeout, context=_https_context())
         else:
             connection = http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
 

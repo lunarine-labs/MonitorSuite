@@ -1762,10 +1762,12 @@ class TestNtfyNotifier(unittest.TestCase):
 
     def test_cooldown_blocks_repeat(self):
         n = blm.NtfyNotifier(enabled=True, topic="x", cooldown=3600)
-        self.assertTrue(n.notify(123, "t", "m"))     # 首次
-        self.assertFalse(n.notify(123, "t", "m"))    # 冷却内
-        # 不同房间不受影响
-        self.assertTrue(n.notify(456, "t", "m"))
+        # Check scheduling without starting a real notification worker.
+        with mock.patch.object(blm.threading.Thread, "start") as start:
+            self.assertTrue(n.notify(123, "t", "m"))
+            self.assertFalse(n.notify(123, "t", "m"))
+            self.assertTrue(n.notify(456, "t", "m"))
+            self.assertEqual(start.call_count, 2)
 
     def test_worker_swallows_error(self):
         n = blm.NtfyNotifier(enabled=True, topic="x")
@@ -1828,8 +1830,10 @@ class TestPhoneNotifier(unittest.TestCase):
             enabled=True, account_sid="s", auth_token="t",
             from_number="+1", to_number="+86", twiml_url="u", cooldown=3600,
         )
-        self.assertTrue(p.call(123))
-        self.assertFalse(p.call(123))  # 冷却内
+        with mock.patch.object(blm.threading.Thread, "start") as start:
+            self.assertTrue(p.call(123))
+            self.assertFalse(p.call(123))
+            start.assert_called_once()
 
     def test_worker_swallows_error(self):
         p = blm.PhoneNotifier(

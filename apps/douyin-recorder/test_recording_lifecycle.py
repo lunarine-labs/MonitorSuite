@@ -14,12 +14,14 @@ import types
 import unittest
 from unittest import mock
 
+import psutil
+
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[2])]
 from src.recording_runtime import build_audio_ffmpeg_output_args, classify_recording_outcome, output_files, capture_transport_failed
 from src.recording_sessions import RecordingSessions, writer_alive, prepared_output
 from src.recording_runtime import atomic_write_json
 from src.capture_timeline import CaptureTimelineGuard
-from src.utils import is_platform_url
+from src.utils import is_platform_url, remove_emojis
 from shared.recording_packager import run_ffmpeg_with_progress
 from shared.live_capture import with_hls_history
 
@@ -39,6 +41,10 @@ def main_function(name, namespace):
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_recording_name_preserves_text_and_collapses_emoji_runs(self):
+        self.assertEqual(remove_emojis("房间①🚀🎮😊A🇨🇳_直播", "_"), "房间①_A__直播")
+        self.assertEqual(remove_emojis("\U0001F64F\U0001F650\U0001F67F\U0001F680"), "\U0001F650\U0001F67F")
+
     def test_platform_routing_compares_the_hostname(self):
         for domain in ('douyin.com', 'xhslink.com', 'sooplive.com'):
             cases = [
@@ -70,9 +76,20 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(list(source.parent.iterdir()), [source])
 
     def test_post_recording_script_times_out_and_stops_its_children(self):
+        self._check_script_timeout()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows process tree cleanup')
+    def test_post_recording_script_taskkill_failure_stops_its_children(self):
+        with mock.patch.object(subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'taskkill')) as kill:
+            logger = self._check_script_timeout()
+        self.assertEqual(kill.call_args.args[0][0], 'taskkill.exe')
+        self.assertTrue(kill.call_args.kwargs['check'])
+        logger.warning.assert_called()
+
+    def _check_script_timeout(self):
         logger = mock.Mock()
         run_script = main_function("run_script", {
-            "os": os, "subprocess": subprocess, "tempfile": tempfile, "signal": signal,
+            "os": os, "subprocess": subprocess, "tempfile": tempfile, "signal": signal, "psutil": psutil,
             "os_type": os.name, "get_startup_info": lambda _: None,
             "get_hidden_creationflags": lambda _: 0, "logger": logger,
         })
@@ -87,6 +104,7 @@ class LifecycleTests(unittest.TestCase):
             logger.error.assert_called_once()
             time.sleep(2)
             self.assertFalse(marker.exists())
+        return logger
 
     def test_timestamp_error_preserves_source_and_returns_for_fresh_url(self):
         # Exercise the same durable-stop/failover flow, but trigger it while the

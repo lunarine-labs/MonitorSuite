@@ -154,21 +154,25 @@
           <p>&copy; 2023 <a href='https://github.com/ihmily/DouyinLiveRecorder' class="no_style" target="_blank">Hmily</a>. All rights reserved.</p>
         </div>
 	    <script>
-    	    function httpToHttps(url) {
-              if (url.startsWith("http://")) {
-                return url.replace("http://", "https://");
-              }
-              return url;
+        function playbackUrl(input) {
+            try {
+                const url = new URL(input.trim());
+                if (url.protocol === 'http:') url.protocol = 'https:';
+                if (url.protocol !== 'https:' || url.username || url.password) return null;
+                return url.href;
+            } catch {
+                return null;
             }
-	        function playVideo() {
-            let videoUrl = document.getElementById('videoUrlInput').value;
-            const video = document.querySelector('#videoPlayer video');
-            const description = document.querySelector('.description');
-            if (videoUrl == ''){
-                alert('请输入视频链接');
+        }
+
+        function playVideo() {
+            const videoUrl = playbackUrl(document.getElementById('videoUrlInput').value);
+            if (!videoUrl || !videoUrl.startsWith('https://')) {
+                alert('请输入有效的 HTTP 或 HTTPS 视频链接');
                 return;
             }
-            videoUrl = httpToHttps(videoUrl);
+            const video = document.querySelector('#videoPlayer video');
+            const description = document.querySelector('.description');
             if (videoUrl.includes('.m3u8')) {
                 videoPlayer.style.display = 'block';
                 description.style.display = 'none';
