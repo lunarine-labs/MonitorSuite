@@ -9,6 +9,7 @@
     "dev": "vite --host 127.0.0.1 --port 13000",
     "build": "vite build",
     "build:worker": "vite build --mode worker",
+    "typecheck": "tsc --noEmit --incremental false",
     "start": "node runtime/web-server.mjs",
     "runtime": "node runtime/monitor-server.mjs",
     "hub": "node --env-file-if-exists=.env runtime/hub-server.mjs",

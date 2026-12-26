@@ -31,7 +31,16 @@ export default defineConfig(async ({ mode }) => {
     ? { watch: { useFsEvents: false, usePolling: true } }
     : undefined;
   if (mode !== "worker") {
-    return { server, plugins: [vinext(), sites()] };
+    // Server chunks can otherwise include every route name, exceeding the
+    // Windows path limit during staging or installation in a nested folder.
+    const serverBuild = {
+      rolldownOptions: { output: { chunkFileNames: "_next/static/[hash].js" } },
+    };
+    return {
+      server,
+      environments: { rsc: { build: serverBuild }, ssr: { build: serverBuild } },
+      plugins: [vinext(), sites()],
+    };
   }
   // Keep Wrangler and Miniflare state project-local. These are non-secret tool
   // settings; application environment belongs in ignored `.env*` files.

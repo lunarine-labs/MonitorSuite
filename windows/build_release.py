@@ -22,20 +22,37 @@ def stage_files(staging, files, allowed):
         target.write_bytes(files[name])
 
 
+def regular_files(root):
+    """Fail on unreadable paths, including Windows paths that is_file silently skips."""
+    def propagate(error):
+        raise error
+
+    for parent, dirs, names in os.walk(root, onerror=propagate):
+        dirs.sort()
+        for name in dirs:
+            folder = Path(parent) / name
+            if folder.is_symlink() or (os.name == "nt" and folder.is_junction()):
+                raise ValueError(f"unexpected directory link: {folder}")
+        for name in sorted(names):
+            file = Path(parent) / name
+            if stat.S_ISREG(file.stat(follow_symlinks=False).st_mode):
+                yield file
+            elif root.name != "node_modules":
+                raise ValueError(f"non-regular generated file: {file}")
+
+
 def generated_files(build):
     dashboard = build / "dashboard"
     dist = dashboard / "dist"
-    for file in sorted(dist.rglob("*")):
-        if not file.is_file():
-            continue
+    for file in regular_files(dist):
         relative = file.relative_to(dist)
         if relative.parts[0] == "server" and file.suffix in {".js", ".mjs", ".css"} and not any(part.startswith(".") for part in relative.parts):
             yield "dashboard/dist/" + relative.as_posix(), file
         elif relative.parts[0] == "client" and file.suffix in CLIENT_TYPES and not any(part.startswith(".") for part in relative.parts):
             yield "dashboard/dist/" + relative.as_posix(), file
     modules = dashboard / "node_modules"
-    for file in sorted(modules.rglob("*")):
-        if file.is_file() and file.name.lower().split(".")[0] in THIRD_PARTY_NOTICE_NAMES:
+    for file in regular_files(modules):
+        if file.name.lower().split(".")[0] in THIRD_PARTY_NOTICE_NAMES:
             yield "third-party-notices/npm/" + file.relative_to(modules).as_posix(), file
 
 
@@ -89,7 +106,7 @@ def make_zip(destination):
             raise SystemExit("Web build did not produce its server entrypoint.")
 
         manifest = {}
-        members = sorted(file for file in staging.rglob("*") if file.is_file())
+        members = sorted(regular_files(staging))
         check_paths([file.relative_to(staging).as_posix() for file in members])
         candidate = Path(work) / "candidate.zip"
         with zipfile.ZipFile(candidate, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:

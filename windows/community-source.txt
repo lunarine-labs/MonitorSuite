@@ -1,6 +1,7 @@
 .gitattributes
 .github/scripts/ci-paths.sh
 .github/scripts/test-python.ps1
+.github/scripts/test-windows-package.ps1
 .github/workflows/ci.yml
 .gitignore
 Check-Status.cmd

@@ -25,6 +25,7 @@ jobs:
       dashboard: ${{ steps.paths.outputs.dashboard }}
       python: ${{ steps.paths.outputs.python }}
       robin: ${{ steps.paths.outputs.robin }}
+      package: ${{ steps.paths.outputs.package }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,13 +79,16 @@ jobs:
           cache-dependency-path: dashboard/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npm run lint
+      - run: npm run typecheck
+      - name: Build optional Dashboard Worker without deploying
+        run: npm run build:worker
 
   python:
     name: Python suites (Windows)
     needs: changes
     if: needs.changes.outputs.python == 'true'
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
       PYTHONUTF8: '1'
@@ -113,9 +117,26 @@ jobs:
           $bin = $ffmpeg.Directory.FullName
           if (-not (Test-Path (Join-Path $bin 'ffprobe.exe'))) { throw 'ffprobe is missing' }
           $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: needs.changes.outputs.package == 'true'
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify the packaged Windows installation and upgrade
+        if: needs.changes.outputs.package == 'true'
+        shell: pwsh
+        run: ./.github/scripts/test-windows-package.ps1
       - name: Check dependencies and run tests
         shell: pwsh
         run: ./.github/scripts/test-python.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.changes.outputs.package == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: windows-package-${{ github.sha }}
+          path: ${{ runner.temp }}/MonitorSuite-Windows.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
   robin:
     name: Robin Relay (Linux)
