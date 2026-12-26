@@ -195,11 +195,17 @@ test("honeypot email gets roasted and feedback lands in the admin list", async (
     assert.equal(store.userByEmail("bait@example.com"), null);
 
     // 留言：匿名可提交，管理员能看到并删除。
-    assert.equal((await post("/api/feedback", { message: "你好，这是一条测试留言", replyTo: "visitor@example.com" })).status, 200);
+    assert.equal((await post("/api/feedback", { message: "你好，<测试> & 留言", replyTo: "visitor@example.com" })).status, 200);
     assert.equal((await post("/api/feedback", { message: "短" })).status, 400);
     const admin = await post("/api/auth/register", { email: "admin@example.com", password: "password1", consent: true });
     const cookie = String(admin.headers.get("set-cookie") || "").split(";")[0];
-    const list = await (await fetch(base + "/api/admin/feedback", { headers: { Cookie: cookie } })).json();
+    const feedback = await fetch(base + "/api/admin/feedback", { headers: { Cookie: cookie } });
+    assert.match(feedback.headers.get("content-type"), /^application\/json/);
+    assert.equal(feedback.headers.get("x-content-type-options"), "nosniff");
+    const raw = await feedback.text();
+    assert.doesNotMatch(raw, /[<>&]/);
+    const list = JSON.parse(raw);
+    assert.equal(list.feedback[0].message, "你好，<测试> & 留言");
     assert.equal(list.feedback.length, 1);
     assert.equal(list.feedback[0].reply_to, "visitor@example.com");
     const removed = await fetch(base + `/api/admin/feedback/${list.feedback[0].id}`, { method: "DELETE", headers: { Cookie: cookie } });

@@ -9,19 +9,31 @@ test("serves production HTML together with its hashed client assets", async () =
   const runtime = createLocalWebRuntime({ port: 0 });
   try {
     const baseUrl = await runtime.start();
-    const page = await fetch(baseUrl + "/");
-    assert.equal(page.status, 200);
-    const html = await page.text();
-    assert.match(html, /<title>MonitorSuite/);
-
-    const assetPaths = [
-      ...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g),
-    ].map((match) => match[1]);
-    assert.ok(assetPaths.length >= 2, "rendered page must reference client assets");
-    for (const assetPath of new Set(assetPaths)) {
-      const response = await fetch(baseUrl + assetPath);
-      assert.equal(response.status, 200, assetPath);
-      assert.ok(Number(response.headers.get("content-length")) > 0, assetPath);
+    const forwarded = { headers: { "X-Forwarded-For": "192.0.2.1" }, redirect: "manual" };
+    for (const route of ["/", "/v2", "/annual-story", "/hub"]) {
+      const options = route === "/hub" ? forwarded : {};
+      const page = await fetch(baseUrl + route, options);
+      assert.equal(page.status, 200, route);
+      const html = await page.text();
+      if (route === "/") assert.match(html, /<title>MonitorSuite/);
+      const assets = new Set(
+        [...html.matchAll(/(?:src|href)="(\/_next\/static\/[^"]+)"/g)].map((match) => match[1]),
+      );
+      for (const extension of [".css", ".js"]) {
+        assert.ok([...assets].some((asset) => asset.endsWith(extension)), route + " " + extension);
+      }
+      for (const assetPath of assets) {
+        const response = await fetch(baseUrl + assetPath, { ...options, method: "HEAD" });
+        assert.equal(response.status, 200, assetPath);
+        assert.match(response.headers.get("content-type"), /text\/(?:css|javascript)/, assetPath);
+        assert.match(response.headers.get("cache-control"), /immutable/, assetPath);
+        assert.ok(Number(response.headers.get("content-length")) > 0, assetPath);
+      }
+    }
+    for (const route of ["/", "/v2", "/_next/server", "/background-music.flac"]) {
+      const response = await fetch(baseUrl + route, forwarded);
+      assert.equal(response.status, 302, route);
+      assert.equal(response.headers.get("location"), "/hub");
     }
 
     // The loopback-only preview server exposes local media for the owner.

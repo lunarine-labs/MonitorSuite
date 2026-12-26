@@ -39,7 +39,7 @@ function inside(root, candidate) {
 // every route — including `/`, whose panel drives monitor-server (19527: no auth,
 // edits configs, restarts scheduled tasks). Off-machine requests may only reach
 // the /hub subscription page and the assets it needs.
-const PUBLIC_PREFIXES = ["/hub", "/assets/", "/_vinext/"];
+const PUBLIC_PREFIXES = ["/hub", "/assets/", "/_vinext/", "/_next/static/"];
 const PUBLIC_EXACT = new Set(["/favicon.svg", "/brand-avatar.png", "/brand-avatar.webp", "/og.jpg", "/og.png"]);
 
 // Permission-gated assets moved out of public/ so the build never publishes
@@ -128,8 +128,9 @@ function publicAllows(pathname) {
 }
 
 function cachePolicy(filePath) {
-  // Vite fingerprints files under /assets, so those can be cached forever.
-  return filePath.includes(path.sep + "assets" + path.sep)
+  // Scope immutable caching to fingerprinted paths inside the client tree.
+  const relative = filePath.split(path.sep).join("/");
+  return relative.startsWith("assets/") || relative.startsWith("_next/static/")
     ? "public, max-age=31536000, immutable"
     : "no-cache";
 }
@@ -153,7 +154,7 @@ async function staticResponse(request, clientRoot) {
     const info = await stat(candidate);
     if (!info.isFile()) return null;
     const tag = `"${info.size}-${info.mtimeMs}"`;
-    const headers = { "Cache-Control": cachePolicy(candidate), ETag: "W/" + tag };
+    const headers = { "Cache-Control": cachePolicy(path.relative(root, candidate)), ETag: "W/" + tag };
     const validators = request.headers.get("if-none-match")?.split(",") || [];
     if (validators.some((value) => ["*", tag].includes(value.trim().replace(/^W\//, "")))) {
       return new Response(null, { status: 304, headers });
@@ -256,11 +257,14 @@ export function createLocalWebRuntime({
           (await staticResponse(assetRequest, clientRoot)) ||
           new Response("Not found", { status: 404 }),
       };
-      const response = await appWorker.fetch(
-        request,
-        { ASSETS: assets },
-        { waitUntil() {}, passThroughOnException() {} },
-      );
+      // Vinext's Node build exports a request handler. Older bundles expose fetch().
+      const response = typeof appWorker === "function"
+        ? await appWorker(request)
+        : await appWorker.fetch(
+            request,
+            { ASSETS: assets },
+            { waitUntil() {}, passThroughOnException() {} },
+          );
       return await sendNodeResponse(res, response, req.method === "HEAD");
     } catch (error) {
       const expected = error instanceof RequestError;

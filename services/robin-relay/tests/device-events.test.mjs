@@ -8,13 +8,13 @@ import { Miniflare } from 'miniflare';
 test('offline and recovery are durable together with the device state; a retried ACK is idempotent', async () => {
   const bundled = await build({ entryPoints: [fileURLToPath(new URL('../src/index.ts', import.meta.url))],
     bundle: true, external: ['cloudflare:workers'], format: 'esm', write: false });
-  const mf = new Miniflare({ workers: [{ config: { name: 'robin-fixture', type: 'worker',
+  const mf = new Miniflare({ workers: [{ config: { name: 'robin-fixture',
     manifest: { mainModule: 'index.mjs', modules: { 'index.mjs': { type: 'esm', contents: bundled.outputFiles[0].text } } },
     compatibilityDate: '2026-08-11',
     exports: { RecipientHub: { type: 'durable-object', storage: 'sqlite' } },
     env: {
       DB: { type: 'd1', id: 'device-event-fixture' },
-      RECIPIENTS: { type: 'durable-object', workerName: 'robin-fixture', exportName: 'RecipientHub' },
+      RECIPIENTS: { type: 'durable-object', worker: 'robin-fixture', exportName: 'RecipientHub' },
       APP_TOKEN: { type: 'text', value: 'app-fixture' }, INGEST_TOKEN: { type: 'text', value: 'ingest-fixture' },
     },
   } }] });
@@ -86,13 +86,13 @@ test("an unconfirmed event broadcast is retried and request boundaries hold", as
       }
     }
   `;
-  const mf = new Miniflare({ workers: [{ config: { name: 'robin-retry-fixture', type: 'worker',
+  const mf = new Miniflare({ workers: [{ config: { name: 'robin-retry-fixture',
     manifest: { mainModule: 'index.mjs', modules: { 'index.mjs': { type: 'esm', contents: code } } },
     compatibilityDate: '2026-08-11',
     exports: { FixtureHub: { type: 'durable-object', storage: 'sqlite' } },
     env: {
       DB: { type: 'd1', id: 'retry-event-fixture' },
-      RECIPIENTS: { type: 'durable-object', workerName: 'robin-retry-fixture', exportName: 'FixtureHub' },
+      RECIPIENTS: { type: 'durable-object', worker: 'robin-retry-fixture', exportName: 'FixtureHub' },
       APP_TOKEN: { type: 'text', value: 'app-fixture' }, INGEST_TOKEN: { type: 'text', value: 'ingest-fixture' },
     },
   } }] });

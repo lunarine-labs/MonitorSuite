@@ -194,7 +194,9 @@ export function createHubRuntime({
 
   function send(res, status, value, origin, extraHeaders = {}) {
     res.writeHead(status, { ...corsHeaders(origin), ...extraHeaders });
-    res.end(JSON.stringify(value));
+    // Keep error text and user messages safe if a client embeds the JSON in HTML.
+    const json = JSON.stringify(value);
+    res.end(json?.replaceAll("<", "\\u003c").replaceAll(">", "\\u003e").replaceAll("&", "\\u0026"));
   }
 
   async function sendFeatureAsset(req, res, asset, origin) {
