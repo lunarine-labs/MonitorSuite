@@ -1,18 +1,25 @@
-# MonitorSuite Community v1.0.0-beta.5
+# MonitorSuite Community v1.0.0-beta.6
 
-Beta 5 更新了 Windows 面板、录制结束后的脚本处理和 Robin 依赖。继续提供原版面板和 `/v2`，沿用原有的监控、提醒与录制配置。
+本版修复了录制启动误报、多房间监控异常被掩盖，以及暂停和重启可能误判空闲的问题。原版面板和 `/v2` 都保留。
 
-## 使用变化
+## 录制与监控
 
-- 抖音录制结束后，自定义脚本如果超时，Windows 停止进程树失败时会尝试清理本次脚本已识别的子进程并记录失败原因。录制和封装策略保持不变。
-- Windows 面板使用独立的 Node.js 构建，缩短服务器端文件名。打包遇到不可读取的文件时会停止。面板和 Hub 识别新版静态资源目录，代理访问仍受原有页面权限限制。Hub 会保留明确的输入提示，遇到未预期的内部异常时只返回通用错误。
-- B站扫码登录继续生成 PNG，安装时无需为生成二维码额外安装 Pillow。通知冷却测试不会启动真实的 ntfy 或电话通知线程。
-- Robin 使用系统证书校验，HTTPS 连接最低使用 TLS 1.2。自建 Relay 更新 Wrangler 和 Miniflare，保留离线恢复、重复确认和广播重试测试。Beta 4 已完成的数据库迁移无需重复执行。
-- 更新 React、Vinext、Vite 及相关构建依赖。Windows 下载包启动时只安装网页运行依赖。项目默认不会部署 Worker 或公开本机面板。
+- B站直播录制要等媒体实际写入才算启动成功。源地址失效、迟迟没有数据或中途断开时，受影响的房间会单独重试。磁盘空间过低时会限制新录制。看门狗发现心跳超时后会复查 FFmpeg 是否仍在写入。
+- 抖音按房间记录查询结果和录制进度，单个房间持续异常时可在面板看到。封装后记录实际成品位置，清理分段前再次核对输入与输出。历史记录会区分成品和已缺失文件。
+- 网页和 Robin 在执行重启前再次检查录制状态，并核对任务和进程是否属于当前安装。监控目标不完整、状态过期或录像收尾中都会阻止普通重启。
+
+## 通知与配置
+
+- 断网和故障提醒按间隔重试。网页确认已读时保留之后到达的新消息，手机确认单条提醒只处理对应事件。自建 Robin Relay 的广播异常现在可以重试，服务端修复需要单独更新自建实例。
+- 保存配置前再次检查文件是否被其他程序修改，避免覆盖备份期间的编辑。原版与 `/v2` 都保留房间提示音设置。
+
+## 许可
+
+项目自有内容从本版起采用 [MITNC-1.0（No Claude）](LICENSE)。既有 MIT 授权和第三方许可保持有效，详见 [许可声明](NOTICE.md)。
 
 ## 安装与升级
 
-需要 Python 3.12、Node.js 24（含 npm）、FFmpeg 和 ffprobe。初次启动需要联网安装依赖。下载 ZIP 和同版 `SHA256SUMS.txt`，在 PowerShell 用 `Get-FileHash -Algorithm SHA256 .\MonitorSuite-Windows-v1.0.0-beta.5.zip` 核对后完整解压，双击 `Start-MonitorSuite.cmd`。
+需要 Python 3.12、Node.js 24（含 npm）、FFmpeg 和 ffprobe。初次启动需要联网安装依赖。下载 ZIP 和同版 `SHA256SUMS.txt`，在 PowerShell 用 `Get-FileHash -Algorithm SHA256 .\MonitorSuite-Windows-v1.0.0-beta.6.zip` 核对后完整解压，双击 `Start-MonitorSuite.cmd`。
 
 旧版用户请等录像和封装结束，正常停止旧实例，备份配置、历史与录像，再从原目录卸载 Community 任务。新版本解压到新目录，迁移配置前核对保存路径。确认新面板和监控正常前请保留原目录。详见 [Windows 使用说明](docs/windows.md)。
 

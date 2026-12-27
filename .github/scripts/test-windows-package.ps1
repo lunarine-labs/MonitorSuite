@@ -72,6 +72,33 @@ function Test-Community([string]$Archive, [string]$Name, [string]$Previous) {
         if ($Previous -and (Get-FileHash -LiteralPath (Join-Path $root $live)).Hash -ne $expected) {
             throw 'Existing Bilibili configuration was overwritten.'
         }
+        if ($Previous) {
+            # Only run on the empty upgraded installation on this disposable runner.
+            Push-Location -LiteralPath $root
+            try {
+                & $python -c 'from shared.robin_control_agent import _task_states; states = _task_states(); assert len(states) == 6 and set(states.values()) == {"Running"}, states'
+                $before = Get-Content -Raw -LiteralPath $signals[2] | ConvertFrom-Json
+                if ($before.status -ne 'NOT_CONFIGURED' -or $before.rooms.Count -or !$before.pid) {
+                    throw 'Expected an empty Bilibili installation before the idle restart.'
+                }
+                $restart = Join-Path $root 'tools\restart-bili-after-idle.ps1'
+                $child = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+                    '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $restart),
+                    '-RequiredIdleChecks','2','-PollSeconds','10'
+                ) -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $work 'restart-error.txt')
+                if (!$child.WaitForExit(150000)) { throw 'Idle restart timed out.' }
+                if ($child.ExitCode -ne 0) {
+                    Get-Content -LiteralPath (Join-Path $work 'restart-error.txt')
+                    throw 'Idle restart failed.'
+                }
+                $after = Get-Content -Raw -LiteralPath $signals[2] | ConvertFrom-Json
+                if (!$after.pid -or $after.pid -eq $before.pid -or $after.last_check_ts -le $before.last_check_ts -or
+                    $after.status -ne 'NOT_CONFIGURED' -or @(Get-CommunityTasks | Where-Object State -eq 'Running').Count -ne 9) {
+                    throw 'Idle restart did not replace the monitor and refresh its heartbeat.'
+                }
+                Write-Host 'Upgraded task states, idle restart and new heartbeat passed.'
+            } finally { Pop-Location }
+        }
         Write-Host "$Name passed: four pages, API, three fresh heartbeats, nine active tasks, QR encoding."
         Invoke-Community $root 'Stop'
         if (@(Get-CommunityTasks | Where-Object State -eq 'Running').Count) { throw 'Task still running after Stop.' }
@@ -86,13 +113,13 @@ function Test-Community([string]$Archive, [string]$Name, [string]$Previous) {
 Test-Community $package '首次安装'
 # Pin the previous public package for this upgrade test. No user accounts or targets.
 $previousZip = Join-Path $work 'previous.zip'
-$previousRelease = 'https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.4'
-Invoke-WebRequest "$previousRelease/MonitorSuite-Windows-v1.0.0-beta.4.zip" -OutFile $previousZip
-if ((Get-FileHash -LiteralPath $previousZip).Hash -ne '475a5fc9b1a3c83d7838856460d3ff70e54e87a7dabd0f1d82c56d6c3e9b60f2') {
+$previousRelease = 'https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.5'
+Invoke-WebRequest "$previousRelease/MonitorSuite-Windows-v1.0.0-beta.5.zip" -OutFile $previousZip
+if ((Get-FileHash -LiteralPath $previousZip).Hash -ne '14696d8130720c6bc4847067ed7be4cdb632ccf2b241e7e2ebbcb05db0bfe9f4') {
     throw 'Previous Windows package digest mismatch.'
 }
-Test-Community $previousZip 'Beta 4'
-$oldRoot = Join-Path $work 'Beta 4\MonitorSuite'
+Test-Community $previousZip 'Beta 5'
+$oldRoot = Join-Path $work 'Beta 5\MonitorSuite'
 # Preserve a distinguishable, valid config even if defaults are identical.
 Add-Content -LiteralPath (Join-Path $oldRoot 'apps\bili-live\config.json') -Value ' ' -Encoding utf8
 Test-Community $package '升级后' $oldRoot

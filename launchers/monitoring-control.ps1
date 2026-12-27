@@ -8,6 +8,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $suiteRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $suiteRoot 'shared\community-tasks.ps1')
 $taskSpecs = @(
     [pscustomobject]@{ Name = 'BiliDynamicWatch_MonitorSuiteCommunity';            Script = (Join-Path $suiteRoot 'apps\bili-dynamic\bili_dynamic_watch.py'); Kind = 'Main' },
     [pscustomobject]@{ Name = 'BiliDynamicWatchdog_MonitorSuiteCommunity';         Script = (Join-Path $suiteRoot 'apps\bili-dynamic\watchdog.py'); Kind = 'Watchdog' },
@@ -21,10 +22,8 @@ function Get-ValidatedTasks {
     $validated = @()
     foreach ($spec in $taskSpecs) {
         $task = Get-ScheduledTask -TaskPath '\' -TaskName $spec.Name -ErrorAction Stop
-        $actionText = (($task.Actions | ForEach-Object { "$( $_.Execute ) $( $_.Arguments )" }) -join ' ')
-        if ($actionText.IndexOf($spec.Script, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
-            throw "Scheduled task $($spec.Name) points to an unexpected target. No changes were made."
-        }
+        $runtime = Split-Path -Leaf (Split-Path -Parent $spec.Script)
+        Assert-CommunityTask $task $suiteRoot $spec.Script $runtime
         $validated += [pscustomobject]@{ Spec = $spec; Task = $task }
     }
     return $validated
@@ -40,12 +39,7 @@ function Show-MonitorStatus {
         Write-Host ('  {0,-42} {1,-6} {2}' -f $item.Spec.Name, $role, $item.Task.State)
     }
 
-    $processes = @(Get-CimInstance Win32_Process | Where-Object {
-        $commandLine = [string]$_.CommandLine
-        $taskSpecs.Script | Where-Object {
-            $commandLine.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0
-        }
-    })
+    $processes = @(Get-TargetProcesses)
     Write-Host ('Related processes: {0}' -f $processes.Count) -ForegroundColor DarkGray
 }
 
@@ -58,24 +52,16 @@ function Assert-NoActiveRecording {
     }
 }
 
-function Stop-TargetProcesses {
-    $processes = @(Get-CimInstance Win32_Process | Where-Object {
-        $commandLine = [string]$_.CommandLine
-        $matched = $false
-        foreach ($script in $taskSpecs.Script) {
-            if ($commandLine.IndexOf($script, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                $matched = $true
-                break
-            }
-        }
-        $matched
-    })
-
-    foreach ($process in $processes) {
-        # /T is important here: recorder processes may have ffmpeg children.
-        # Killing only Python can leave ffmpeg writing in the background.
-        & taskkill.exe /PID $process.ProcessId /T /F 2>$null | Out-Null
+function Get-TargetProcesses {
+    $rows = @(Get-CommunityPythonRows)
+    foreach ($spec in $taskSpecs) {
+        $bin = Join-Path (Split-Path -Parent $spec.Script) '.runtime\Scripts'
+        Get-CommunityProcesses -Rows $rows -ScriptPath $spec.Script -RuntimeDirectory $bin
     }
+}
+
+function Stop-TargetProcesses {
+    foreach ($process in @(Get-TargetProcesses)) { Stop-CommunityProcess $process -Tree }
 }
 
 $validatedTasks = Get-ValidatedTasks
@@ -107,7 +93,7 @@ if ($Mode -in @('Pause', 'PauseForce')) {
     else {
         Write-Host 'All three monitors are paused. The local website remains running.' -ForegroundColor Green
     }
-    Write-Host 'Double-click the resume BAT file when you want to continue.' -ForegroundColor DarkGray
+    Write-Host 'Resume from the dashboard to restart monitoring.' -ForegroundColor DarkGray
 }
 elseif ($Mode -eq 'Resume') {
     foreach ($item in $validatedTasks) {

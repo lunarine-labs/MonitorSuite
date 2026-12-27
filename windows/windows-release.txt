@@ -1,6 +1,7 @@
 Check-Status.cmd
 Install-MonitorSuite.cmd
 LICENSE
+LICENSE-MIT.txt
 Login-Bilibili.cmd
 NOTICE.md
 README.en.md
@@ -112,6 +113,7 @@ dashboard/app/not-found.tsx
 dashboard/app/page.tsx
 dashboard/app/robin-pet.tsx
 dashboard/app/room-sound.tsx
+dashboard/app/signal-sync.ts
 dashboard/app/state-fallback.mjs
 dashboard/app/v2/page.tsx
 dashboard/app/welcome-gate.module.css
@@ -193,8 +195,10 @@ shared/README.md
 shared/__init__.py
 shared/bili_auth.py
 shared/check-recording-idle.ps1
+shared/community-tasks.ps1
 shared/live_alert_queue.py
 shared/live_capture.py
+shared/media_runtime.py
 shared/media_validation.py
 shared/recording_cover.py
 shared/recording_packager.py

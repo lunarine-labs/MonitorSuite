@@ -510,6 +510,152 @@ class TestHandleResultStateMachine(unittest.TestCase):
                 finally:
                     release.set()
 
+    def test_socket_live_hint_is_coalesced_and_requires_http_confirmation(self):
+        from concurrent.futures import Future
+        m = self.monitor
+        m._running = True
+        m._event_observer_room = 123
+        m._capture_trace = mock.Mock()
+        m._check_pool = mock.Mock()
+        m._checker = mock.Mock()
+        self._feed(blm.CheckResult.NOT_LIVE)
+        hint = blm.LiveEventObserver(123, 123, m._capture_trace, m._logger, m._live_hint.set)
+        hint._dispatch('{"cmd":"PREPARING"}')
+        m._service_live_hint(58)
+        m._check_pool.submit.assert_not_called()
+        first = Future()
+        m._check_pool.submit.return_value = first
+        for _ in range(3):
+            hint._dispatch('{"cmd":"LIVE"}')
+            m._service_live_hint(50)
+        self.assertFalse(self.rs.last_live_state)
+        m._check_pool.submit.assert_called_once_with(m._checker.check, 123)
+        first.set_result((blm.CheckResult.NOT_LIVE, None))
+        m._service_live_hint(48)
+        hint._dispatch('{"cmd":"LIVE"}')
+        m._service_live_hint(47)
+        self.assertFalse(self.rs.last_live_state)
+        self.assertEqual(m._check_pool.submit.call_count, 1)
+        m._hint_after = 0
+        confirmed = Future()
+        m._check_pool.submit.return_value = confirmed
+        hint._dispatch('{"cmd":"LIVE"}')
+        m._service_live_hint(44)
+        confirmed.set_result((blm.CheckResult.LIVE, blm.LiveStatus(is_live=True, live_status=1, room_id=123)))
+        m._service_live_hint(43)
+        self.assertTrue(self.rs.last_live_state)
+        self.assertTrue(json.loads(Path(self._hb).read_text('utf8'))['room_states']['123']['active'])
+        self.assertEqual(m._check_pool.submit.call_count, 2)
+
+    def test_fast_recovery_is_bounded_and_never_creates_a_second_writer(self):
+        from concurrent.futures import ThreadPoolExecutor
+        m = self.monitor
+        m._record_rooms = {123}
+        m._confirmed_capture_rooms.add(123)
+        m._running = True
+        rec = m._full_recorder = mock.Mock(_space_blocked=False, available=True)
+        rec.sample_storage.return_value = dict(low=False, blocked=False)
+        rec.needs_attention.return_value = True
+        rec.is_healthy.return_value = False
+        rec.start.return_value = False
+        m._checker = mock.Mock()
+        m._checker.resolve_streamer_name.return_value = 'fixture'
+        m._live_alerts = mock.Mock()
+        m._notifier = mock.Mock()
+        with ThreadPoolExecutor(max_workers=1) as pool, mock.patch.object(blm.time, 'monotonic', return_value=100) as clock:
+            m._capture_pool = pool
+            for now, expected in [(100,1),(101,1),(103,2),(105,2),(109,3)]:
+                clock.return_value = now
+                m._service_captures()
+                m._capture_starts[123].result(timeout=5)
+                self.assertEqual(rec.start.call_count, expected)
+            m._live_alerts.submit.assert_called_once()
+            clock.return_value = 190
+            m._net_is_down = True
+            m._service_captures()
+            m._net_is_down = False
+            m._confirmed_capture_rooms.clear()
+            m._service_captures()
+            self.assertEqual(rec.start.call_count, 3)
+            m._confirmed_capture_rooms.add(123)
+            rec.start.return_value = True
+            m._service_captures()
+            m._capture_starts[123].result(timeout=5)
+            self.assertEqual(rec.start.call_count, 4)
+            rec.needs_attention.return_value = False
+            clock.return_value = 260
+            m._service_captures()
+            self.assertNotIn(123, m._capture_retry)
+            self.assertEqual(rec.start.call_count, 4)
+
+    def test_heartbeat_tracks_media_and_packaging_without_refreshing_the_http_probe(self):
+        monitor = self.monitor
+        monitor._record_rooms = {123}
+        rec = monitor._full_recorder = blm.FullRecorder(enabled=False)
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        rec._recs[123] = {"proc": proc, "progress": {}}
+        monitor._write_heartbeat_snapshot({123: (blm.CheckResult.LIVE, None)})
+        def read():
+            doc = json.loads(Path(self._hb).read_text(encoding="utf-8"))
+            return doc, doc["room_states"]["123"]
+        initial, room = read()
+        self.assertFalse(room["recording"])
+        self.assertTrue(room["capture_start_pending"])
+        rec._recs[123]["progress"]["media_us"] = 1000000
+        monitor._refresh_capture_flags()
+        current, live = read()
+        self.assertTrue(live["recording"])
+        self.assertFalse(live["capture_start_pending"])
+        self.assertEqual(initial["last_check_ts"], current["last_check_ts"])
+        self.assertEqual(room["checked_at_ts"], live["checked_at_ts"])
+        with mock.patch.object(blm, "atomic_write_json") as save:
+            monitor._refresh_capture_flags()
+            save.assert_not_called()
+        proc.poll.return_value = 0
+        rec._package_running = True
+        monitor._refresh_capture_flags()
+        done, room = read()
+        self.assertFalse(room["recording"])
+        self.assertTrue(done["packaging"])
+        self.assertEqual(done["last_check_ts"], initial["last_check_ts"])
+        rec._package_running = False
+        monitor._refresh_capture_flags()
+        self.assertFalse(read()[0]["packaging"])
+
+    def test_live_eof_waits_for_room_confirmation_before_warning_about_restart(self):
+        m = self.monitor
+        m._running = True
+        m._record_rooms = {123}
+        rec = m._full_recorder = blm.FullRecorder(enabled=False)
+        rec._enabled = True
+        rec._sessions[123] = {"segments": [dict(last_media_ts=120), {}, {}]}
+        m._checker = mock.Mock()
+        m._checker.resolve_streamer_name.return_value = "fixture"
+        m._live_alerts = mock.Mock()
+        m._notifier = mock.Mock()
+        m._capture_retry[123] = (4, 0)
+        with mock.patch.object(rec, "start", return_value=False) as start:
+            m._rooms[123].last_live_ts = 100
+            m._start_full_record(123)
+            m._live_alerts.submit.assert_not_called()
+            m._rooms[123].last_live_ts = 140
+            m._start_full_record(123)
+            m._live_alerts.submit.assert_called_once()
+            self.assertEqual(start.call_count, 2)
+
+    def test_package_notice_counts_only_existing_nonempty_sources(self):
+        m = self.monitor
+        m._live_alerts = mock.Mock()
+        m._notifier = mock.Mock()
+        with tempfile.TemporaryDirectory() as d:
+            good = Path(d) / "good.flv"
+            good.write_bytes(b'bytes')
+            m._report_package_problem({"session_id":"fixture","room_id":123,"package":{"status":"failed"},
+                "segments":[{"path":str(good)},{"path":str(Path(d)/"missing.flv")},{}]})
+            text = m._live_alerts.submit.call_args.args[1]["content"]
+            self.assertIn("现有非空文件 1，原路径缺失或为空 1，未核实 1", text)
+
     def test_start_failure_then_end_is_one_recap_per_failed_channel(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "events.db"
@@ -863,6 +1009,13 @@ class TestFeishuHttpError(unittest.TestCase):
         msg = blm.FeishuNotifier._format_http_error(e)
         self.assertIn("invalid receive_id", msg)
         self.assertIn("400", msg)
+        self.assertTrue(e.closed)
+
+    def test_error_response_closes_even_when_body_read_fails(self):
+        error = urllib.error.HTTPError("https://example.invalid", 400, "Bad Request", {}, None)
+        error.read = mock.Mock(side_effect=OSError("connection lost"))
+        self.assertEqual(blm.FeishuNotifier._format_http_error(error), "HTTP 400 Bad Request")
+        self.assertTrue(error.closed)
 
 
 class TestRoomStateRoundTrip(unittest.TestCase):
@@ -1410,6 +1563,19 @@ class TestFullRecorderAvailable(unittest.TestCase):
         proc.stdin.write.assert_called_once_with(b"q\n")
         proc.terminate.assert_called_once()
 
+    def test_cancelled_resolve_never_launches_writer_or_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            recorder = blm.FullRecorder(enabled=False, record_dir=directory)
+            recorder._enabled = True
+            cancel = threading.Event()
+            def fetch(_):
+                cancel.set()
+                return 'https://example.invalid/live.m3u8'
+            with mock.patch.object(blm.subprocess, 'Popen') as start:
+                self.assertFalse(recorder.start(123, fetch_url_fn=fetch, cancelled=cancel))
+                start.assert_not_called()
+            self.assertNotIn(123, recorder._recs)
+
     def test_rejected_history_returns_to_normal_source_without_history(self):
         with tempfile.TemporaryDirectory() as directory:
             recorder = blm.FullRecorder(enabled=False, record_dir=directory)
@@ -1423,10 +1589,14 @@ class TestFullRecorderAvailable(unittest.TestCase):
                 clock.now.return_value = next_attempt
                 return 'https://sample.invalid/live.flv'
 
+            normal.poll.return_value = None
+            def muxed(pipe, *args, ready, **kw):
+                if pipe is normal.stdout:
+                    ready.set()
             with mock.patch.object(blm.subprocess, 'Popen', side_effect=[rejected, normal]) as spawn, \
                  mock.patch.object(blm, 'datetime', wraps=blm.datetime) as clock, \
                  mock.patch.object(blm, '_media_tool', return_value='ffmpeg'), \
-                 mock.patch.object(blm, 'watch_muxed_media'), \
+                 mock.patch.object(blm, 'watch_muxed_media', side_effect=muxed), \
                  mock.patch.object(recorder, '_probe_file', return_value={'status': 'invalid', 'byte_size': 0}):
                 clock.now.return_value = now
                 self.assertTrue(recorder.start(123, 'https://sample.invalid/live.m3u8', history=6,
@@ -1437,6 +1607,43 @@ class TestFullRecorderAvailable(unittest.TestCase):
             self.assertIn('https://sample.invalid/live.flv', second)
             self.assertNotEqual(first[-1], second[-1])
             recorder._recs[123]['stderr'].close()
+
+    def test_second_writer_cannot_replace_one_installed_while_resolving_url(self):
+        with tempfile.TemporaryDirectory() as directory:
+            r = blm.FullRecorder(enabled=False, record_dir=directory)
+            r._enabled = True
+            first = {"proc": mock.Mock()}
+            def delayed(_):
+                r._recs[123] = first
+                return "https://sample.invalid/live.flv"
+            with mock.patch.object(blm, "_media_tool", return_value="ffmpeg"), \
+                    mock.patch.object(blm.subprocess, "Popen") as launch, \
+                    mock.patch.object(r, "_disk_free", return_value=30*1024**3):
+                self.assertFalse(r.start(123, fetch_url_fn=delayed))
+            launch.assert_not_called()
+            self.assertIs(r._recs[123], first)
+
+    def test_storage_guard_resumes_with_margin_and_stops_only_at_critical_free_space(self):
+        recorder = blm.FullRecorder(enabled=False)
+        with mock.patch.object(recorder, '_disk_free', side_effect=[9*1024**3, 100, 1500*1024**2, 3*1024**3]):
+            self.assertTrue(recorder.sample_storage()['low'])
+            self.assertFalse(recorder._space_blocked)
+            self.assertTrue(recorder.sample_storage()['blocked'])
+            self.assertTrue(recorder.sample_storage()['blocked'])
+            self.assertFalse(recorder.sample_storage()['blocked'])
+
+    def test_storage_projection_includes_other_writers_and_is_reset(self):
+        r = blm.FullRecorder(enabled=False)
+        gb, mb = 1024**3, 1024**2
+        self.assertEqual(r._estimate_storage(('x',), gb, 13*gb, 0), {})
+        self.assertEqual(r._estimate_storage(('x',), gb+10*mb, 13*gb-20*mb, 10), {})
+        data = r._estimate_storage(('x',), gb+40*mb, 13*gb-80*mb, 40)
+        self.assertEqual(data['volume_bytes_per_sec'], 2*mb)
+        self.assertEqual(data['package_seconds_left'], (2*1024-120)//3)
+        self.assertEqual(data['capture_seconds_left'], (12*1024-80)//2)
+        self.assertEqual(r._estimate_storage(('y',), gb+80*mb, 12*gb, 80), {})
+        self.assertEqual(r._estimate_storage(('y',), gb+120*mb, -1, 120), {})
+        self.assertEqual(r._estimate_storage((), 0, 12*gb, 180), {})
 
     def test_growth_sampler_detects_ffmpeg_fake_alive(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1451,8 +1658,9 @@ class TestFullRecorderAvailable(unittest.TestCase):
 
     def test_health_check_finalizes_stalled_ffmpeg(self):
         class FakeProc:
+            stopped = False
             def poll(self):
-                return None
+                return 1 if self.stopped else None
 
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "segment.flv"
@@ -1466,13 +1674,63 @@ class TestFullRecorderAvailable(unittest.TestCase):
             }
             r._recs[123] = rec
             with mock.patch("time.time", return_value=131.0), \
-                    mock.patch.object(r, "_kill_proc") as kill_proc, \
+                    mock.patch.object(r, "_stop_capture_proc", side_effect=lambda p: setattr(p, "stopped", True)) as stop_proc, \
                     mock.patch.object(r, "_finalize_segment") as finalize:
                 self.assertFalse(r.is_healthy(123))
 
             self.assertNotIn(123, r._recs)
-            kill_proc.assert_called_once_with(rec["proc"])
-            finalize.assert_called_once_with(123, rec, "stalled", None)
+            stop_proc.assert_called_once_with(rec["proc"])
+            finalize.assert_called_once_with(123, rec, "stalled", 1)
+
+    def test_unfinished_writer_never_packaged_on_shutdown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            r = blm.FullRecorder(enabled=False, record_dir=directory)
+            proc = mock.Mock()
+            proc.poll.return_value = None
+            r._recs[123] = {"proc": proc}
+            with mock.patch.object(r, "_stop_capture_proc"), mock.patch.object(r, "_close_session") as close, \
+                    mock.patch.object(r, "_finalize_segment") as finalize:
+                r.stop_all()
+                self.assertIn(123, r._recs)
+                close.assert_not_called()
+                finalize.assert_not_called()
+
+    def test_interruption_is_visible_in_filename_even_when_all_files_exist(self):
+        with tempfile.TemporaryDirectory() as directory:
+            media = Path(directory) / "one.flv"
+            media.write_bytes(b"fixture")
+            r = blm.FullRecorder(enabled=False, record_dir=directory)
+            for reason in ("disk_low", "monitor_interrupted", "monitor_shutdown", "stalled"):
+                with self.subTest(reason=reason):
+                    session = dict(room_id=123, session_id=f"123_{reason}", segments=[
+                        dict(path=str(media), exit_reason=reason, integrity={"status": "ok"})])
+                    with mock.patch.object(blm, "merge_segments_to_mp4", return_value=(True, "out")) as merge:
+                        r._package_session(session)
+                    self.assertIn("部分录像", merge.call_args.args[1].name)
+                    self.assertEqual(session["package"]["status"], "partial")
+                    self.assertTrue(session["package"]["error"])
+
+    def test_ffmpeg_eof_is_only_a_reconnect_when_followed_by_more_media(self):
+        with tempfile.TemporaryDirectory() as directory:
+            media = Path(directory) / "a.flv"
+            again = Path(directory) / "b.flv"
+            media.write_bytes(b"first")
+            again.write_bytes(b"second")
+            recorder = blm.FullRecorder(enabled=False, record_dir=directory)
+            for more in (False, True):
+                with self.subTest(reconnected=more):
+                    parts = [dict(path=str(media), exit_reason="ffmpeg_exit", integrity={"status": "ok"})]
+                    if more:
+                        parts.append(dict(path=str(again), exit_reason="stream_ended", integrity={"status": "ok"}))
+                    session = dict(room_id=123, session_id=f"123_eof_{int(more)}", status="completed", segments=parts)
+                    with mock.patch.object(blm, "merge_segments_to_mp4", return_value=(True, "out")) as merge:
+                        recorder._package_session(session)
+                    package = session["package"]
+                    self.assertEqual(package["status"], "partial" if more else "completed")
+                    self.assertIn("中断_部分录像" if more else "完整", merge.call_args.args[1].name)
+                    self.assertEqual(package["missing_segments"], [])
+                    if more:
+                        self.assertIn("断流后已续录", package["error"])
 
     def test_recover_marks_stale_recording_interrupted_and_queues_package(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1930,6 +2188,104 @@ class TestReliableNotifier(unittest.TestCase):
             self.assertEqual(recovered.calls[-1], ("开播", "正文", ""))
             self.assertEqual(len(relay_calls), 1)
 
+    def test_enqueue_coalesces_same_dedup_key_and_avoids_duplicate_robin(self):
+        with tempfile.TemporaryDirectory() as td:
+            outbox = str(Path(td) / "outbox.json")
+            failed = self.FakeFeishu(succeed=False)
+            relay_calls = []
+            notifier = blm.ReliableNotifier(
+                failed, outbox, relay_notify=lambda *args: relay_calls.append(args)
+            )
+            notifier.send_alert("异常", "连续 3 次异常", "target_probe_failed:fixture-room")
+            notifier.send_alert("异常", "连续 4 次异常", "target_probe_failed:fixture-room")
+            notifier.send_alert("异常", "连续 5 次异常", "target_probe_failed:fixture-room")
+
+            self.assertEqual(notifier.pending_count, 1)
+            self.assertEqual(len(relay_calls), 1)
+            item = next(iter(notifier._pending.values()))
+            self.assertEqual(item["content"], "连续 5 次异常")
+
+    def test_target_fault_backoff_and_post_retry_dedup(self):
+        with tempfile.TemporaryDirectory() as td:
+            sender = blm.FeishuNotifier(webhook_url="fixture")
+            relay = mock.Mock()
+            sending = mock.Mock(side_effect=[blm.FeishuError("offline"), blm.FeishuError("offline"), None])
+            sender._send_webhook = sending
+            notifier = blm.ReliableNotifier(sender, str(Path(td)/"outbox.json"), relay_notify=relay)
+            key = "target_probe_failed:1"
+            with mock.patch.object(blm.time,"time",return_value=10000) as clock:
+                for offset in (0,31,60,80):
+                    clock.return_value=10000+offset
+                    notifier.send_alert("故障",str(offset),key)
+                    notifier.retry_pending()
+                self.assertEqual(sending.call_count,2)
+                row = next(iter(notifier._pending.values()))
+                self.assertEqual((row["attempts"],row["content"],row["next_attempt"]),(1,"80",10091))
+                clock.return_value=10092
+                self.assertEqual(notifier.retry_pending(),0)
+                clock.return_value=10120
+                notifier.send_alert("故障","new",key)
+                notifier.retry_pending()
+                self.assertEqual(sending.call_count,3)
+                self.assertEqual(relay.call_count,1)
+
+    def test_load_coalesces_duplicate_dedup_keys_and_cancel_pending(self):
+        with tempfile.TemporaryDirectory() as td:
+            outbox = Path(td) / "outbox.json"
+            now = blm.time.time()
+            outbox.write_text(json.dumps({
+                "pending": [
+                    {"id": "a", "title": "t", "content": "c1", "dedup_key": "target_probe_failed:1", "created_at": now - 60, "attempts": 0, "next_attempt": 0},
+                    {"id": "b", "title": "t", "content": "c2", "dedup_key": "target_probe_failed:1", "created_at": now - 10, "attempts": 0, "next_attempt": 0},
+                    {"id": "c", "title": "t", "content": "keep", "dedup_key": "other", "created_at": now - 5, "attempts": 0, "next_attempt": 0},
+                ]
+            }, ensure_ascii=False), encoding="utf-8")
+            notifier = blm.ReliableNotifier(self.FakeFeishu(succeed=False), str(outbox))
+            self.assertEqual(notifier.pending_count, 2)
+            self.assertEqual(notifier.cancel_pending("target_probe_failed:1"), 1)
+            self.assertEqual(notifier.pending_count, 1)
+            self.assertEqual(next(iter(notifier._pending.values()))["dedup_key"], "other")
+
+    def test_network_down_does_not_spam_target_probe_failed_and_recovery_cancels_pending(self):
+        with tempfile.TemporaryDirectory() as td:
+            sf = str(Path(td) / "state.json")
+            hb = str(Path(td) / "hb.json")
+            outbox = str(Path(td) / "outbox.json")
+            monitor = blm.LiveMonitor(
+                room_ids=[101, 102], interval=60,
+                auto_open=False, local_notify=False,
+                state_file=sf, heartbeat_file=hb,
+            )
+            monitor._notifier = blm.ReliableNotifier(self.FakeFeishu(succeed=False), outbox)
+            monitor._checker = mock.Mock()
+            with blm.concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                monitor._check_pool = pool
+
+                # 全网断网连续 5 轮：不产生逐房间 target_probe_failed 待发通知
+                monitor._checker.check = lambda rid: (blm.CheckResult.NETWORK_DOWN, None)
+                for _ in range(5):
+                    self.assertFalse(monitor._check_all_rooms())
+                self.assertEqual(monitor._notifier.pending_count, 0)
+
+                # 网络恢复，但 101 持续单房间异常、102 正常：只为 101 合并保留 1 条待发通知
+                monitor._rooms[101].probe_failure_streak = 0
+                monitor._rooms[102].probe_failure_streak = 0
+                def one_room_limited(rid):
+                    if rid == 101:
+                        return blm.CheckResult.RATE_LIMITED, None
+                    return blm.CheckResult.NOT_LIVE, blm.LiveStatus(is_live=False, live_status=0, room_id=rid)
+                monitor._checker.check = one_room_limited
+                for _ in range(4):
+                    self.assertTrue(monitor._check_all_rooms())
+                self.assertEqual(monitor._notifier.pending_count, 1)
+                self.assertEqual(next(iter(monitor._notifier._pending.values()))["dedup_key"], "target_probe_failed:101")
+
+                # 101 恢复正常：自动撤销队列中尚未发出的过时 target_probe_failed 告警
+                monitor._checker.check = lambda rid: (blm.CheckResult.NOT_LIVE, blm.LiveStatus(is_live=False, live_status=0, room_id=rid))
+                self.assertTrue(monitor._check_all_rooms())
+                pending_keys = [item["dedup_key"] for item in monitor._notifier._pending.values()]
+                self.assertNotIn("target_probe_failed:101", pending_keys)
+
 
 class TestNewReliabilityEdges(unittest.TestCase):
     def test_replay_segments_follow_mtime_and_exclude_active(self):
@@ -1947,20 +2303,26 @@ class TestNewReliabilityEdges(unittest.TestCase):
 
     def test_ntfy_failure_releases_cooldown(self):
         notifier = blm.NtfyNotifier(enabled=True, topic="topic")
-        notifier._last_sent[1] = 123.0
-        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("down")):
-            notifier._worker("https://ntfy.sh/topic", "t", "m", 1, 123.0)
-        self.assertNotIn(1, notifier._last_sent)
+        error = urllib.error.HTTPError("https://example.invalid", 429, "Too Many Requests", {}, None)
+        for failure in (urllib.error.URLError("down"), error):
+            notifier._last_sent[1] = 123.0
+            with mock.patch("urllib.request.urlopen", side_effect=failure):
+                notifier._worker("https://example.invalid/topic", "t", "m", 1, 123.0)
+            self.assertNotIn(1, notifier._last_sent)
+        self.assertTrue(error.closed)
 
     def test_phone_failure_releases_cooldown(self):
         notifier = blm.PhoneNotifier(
             enabled=True, account_sid="s", auth_token="t",
             from_number="+1", to_number="+86", twiml_url="u",
         )
-        notifier._last_sent[1] = 123.0
-        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("down")):
-            notifier._worker(1, 123.0)
-        self.assertNotIn(1, notifier._last_sent)
+        error = urllib.error.HTTPError("https://example.invalid", 401, "Unauthorized", {}, None)
+        for failure in (urllib.error.URLError("down"), error):
+            notifier._last_sent[1] = 123.0
+            with mock.patch("urllib.request.urlopen", side_effect=failure):
+                notifier._worker(1, 123.0)
+            self.assertNotIn(1, notifier._last_sent)
+        self.assertTrue(error.closed)
 
     def test_summary_no_data_is_distinct_from_send_failure(self):
         monitor, sf, hb = make_monitor()

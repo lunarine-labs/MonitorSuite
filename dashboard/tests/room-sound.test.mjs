@@ -13,6 +13,7 @@ const code = ts.transpileModule(source, { compilerOptions: {
   module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2020,
 } }).outputText;
 const data = new Map();
+test.beforeEach(() => data.clear());
 const context = { exports: {}, require, URL, localStorage: { getItem: key => data.get(key) || null } };
 vm.runInNewContext(code, context);
 const { roomSoundKey, readRoomSound, RoomSoundSettings } = context.exports;
@@ -31,6 +32,14 @@ test('per-room mute is opt-out and does not silence other rooms', () => {
   assert.equal(readRoomSound('bili_live:910008').enabled, true);
   data.set('monitor-room-sound:invalid', '{broken');
   assert.equal(readRoomSound('invalid').enabled, true);
+});
+
+test('server markup never depends on browser-local mute or file names', () => {
+  const render = () => renderToStaticMarkup(React.createElement(RoomSoundSettings, { soundKey: 'bili_live:123' }));
+  const initial = render();
+  data.set('monitor-room-sound:bili_live:123', JSON.stringify({ enabled: false, fileName: 'test.ogg' }));
+  assert.equal(readRoomSound('bili_live:123').enabled, false);
+  assert.equal(render(), initial);
 });
 
 test('settings keep notification semantics and audio picker within existing forms', () => {

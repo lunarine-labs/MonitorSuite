@@ -156,13 +156,14 @@ if str(_MONITOR_SUITE_ROOT) not in sys.path:
 from shared.robin_relay import deliver_live_event, notify_robin_async
 from shared.live_alert_queue import LiveAlertQueue
 from shared.live_capture import LiveTrace, history_segments, media_protocol, platform_start, watch_muxed_media, with_hls_history
+from shared.media_runtime import MediaTools
 from shared.recording_cover import download_cover_async, first_image_url
 from shared.recording_packager import merge_segments_to_mp4, resolve_cover
 from shared.bili_auth import CookieProvider
 from typing import Any, Optional, Dict, List, Tuple
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from collections import Counter
+from collections import Counter, deque
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -1770,8 +1771,9 @@ class DanmakuClient:
 
 class LiveEventObserver(DanmakuClient):
     """Observe one room without invoking alerts, danmaku tracking or recording."""
-    def __init__(self, room_id, real_room_id, trace, logger):
+    def __init__(self, room_id, real_room_id, trace, logger, on_live_hint=None):
         super().__init__(room_id, real_room_id, "", None, None, logger)
+        self.on_live_hint = on_live_hint
         self.trace = trace
         self.event = f"bili-shadow:{room_id}"
         self.received_frames = 0
@@ -1804,6 +1806,8 @@ class LiveEventObserver(DanmakuClient):
         cmd = str(json.loads(body).get("cmd") or "").partition(":")[0]
         if cmd in ("LIVE", "PREPARING"):
             self.trace.mark(self.event, "websocket_hint", state=cmd)
+            if cmd == "LIVE" and self.on_live_hint:
+                self.on_live_hint()
 
     def _auth_reply(self, body):
         self.trace.mark(self.event, "websocket_auth", accepted=json.loads(body).get("code") == 0)
@@ -2347,6 +2351,9 @@ class FullRecorder:
         self._package_queue_lock = threading.Lock()
         self._package_queue = {}
         self._package_running = False
+        self._space_blocked = False
+        self._disk_snapshot = {}
+        self._disk_history = deque(maxlen=25)
         self._on_package_problem = on_package_problem
         if enabled and not self._enabled:
             self._logger.warning("整场录制工具不可用，将提醒并定期重新检测 FFmpeg")
@@ -2370,6 +2377,79 @@ class FullRecorder:
             rec = self._recs.get(room_id)
             return bool(rec and rec["proc"].poll() is None)
 
+    def capture_flags(self, room_id: int) -> tuple[bool, bool]:
+        """Return (has media, writer waiting for first media). Both states protect the writer."""
+        with self._lock:
+            rec = self._recs.get(room_id)
+            if not rec or rec["proc"].poll() is not None:
+                return False, False
+            ready = bool(rec.get("media_confirmed") or (rec.get("progress") or {}).get("media_us", 0) > 0)
+            return ready, not ready
+
+    def awaiting_end_check(self, room_id: int, last_live_ts: float) -> bool:
+        # Natural end-of-stream often precedes the next room poll. Retry promptly
+        # but do not call a normal end a failed launch unless LIVE was reconfirmed.
+        with self._lock:
+            session = self._sessions.get(room_id) or {}
+            return any((s.get("last_media_ts") or 0) > last_live_ts for s in reversed(session.get("segments", ())))
+
+    def sample_storage(self) -> dict:
+        """Sample the recording volume once per tick, including active session source sizes."""
+        directory = Path(self._record_dir)
+        free = self._disk_free(str(directory if directory.exists() else directory.parent))
+        with self._lock:
+            active = tuple(sorted(s["session_id"] for s in self._sessions.values()))
+            paths = [part["path"] for session in self._sessions.values() for part in session["segments"]
+                     if part.get("path") and (part.get("integrity") or {}).get("byte_size", 1)]
+        total = 0
+        for name in paths:
+            try:
+                total += Path(name).stat().st_size
+            except OSError:
+                continue
+        if free >= 0:
+            # Only a truly critical level interrupts a writer. Avoid oscillating around the floor.
+            threshold = MIN_DISK_FREE_FOR_RECORD * (2 if self._space_blocked else 1)
+            self._space_blocked = free < threshold
+        reserve = 10 * 1024**3 + total
+        estimates = self._estimate_storage(active, total, free, time.monotonic())
+        self._disk_snapshot = dict(free_bytes=free, source_bytes=total, package_reserve_bytes=reserve,
+                                   **estimates,
+                                   low=0 <= free < max(reserve, 12 * 1024**3),
+                                   blocked=self._space_blocked)
+        return self._disk_snapshot
+
+    def _estimate_storage(self, sessions, total, free, now):
+        # Account for simultaneous writers on this volume. Never stop a recorder
+        # on a projection: a temporary export or another application can skew it.
+        history = self._disk_history
+        if not sessions or free < 0:
+            history.clear()
+            return {}
+        if history and (history[-1][1] != sessions or total < history[-1][2] or
+                        now - history[-1][0] > 60):
+            history.clear()
+        history.append((now, sessions, total, free))
+        start, _, original, available = history[0]
+        elapsed = now - start
+        if elapsed < 30 or total <= original:
+            return {}
+        source_rate = (total - original) / elapsed
+        volume_rate = max(source_rate, (available - free) / elapsed)
+        # The MP4 still to be written grows by roughly one byte per new source byte.
+        return dict(sample_seconds=round(elapsed), source_bytes_per_sec=round(source_rate),
+                    volume_bytes_per_sec=round(volume_rate),
+                    capture_seconds_left=max(0, int((free - MIN_DISK_FREE_FOR_RECORD) / volume_rate)),
+                    package_seconds_left=max(0, int((free - 10 * 1024**3 - total) /
+                                                    (volume_rate + source_rate))))
+
+    def needs_attention(self, room_id: int) -> bool:
+        """Nonblocking check. Only the room's serial capture job may stop, probe or replace a writer."""
+        with self._lock:
+            rec = self._recs.get(room_id)
+            return (not rec or rec["proc"].poll() is not None or self._space_blocked
+                    or self._sample_is_stalled(rec))
+
     def is_healthy(self, room_id: int) -> bool:
         """Return whether the recorder is alive and still producing bytes.
 
@@ -2377,20 +2457,25 @@ class FullRecorder:
         but stalled FFmpeg is detached from the active map, stopped and its
         segment is finalized so the caller can immediately fetch a fresh URL.
         """
-        stalled = None
         with self._lock:
             rec = self._recs.get(room_id)
-            if not rec or rec["proc"].poll() is not None:
+            if not rec:
                 return False
-            if not self._sample_is_stalled(rec):
+            ended = rec["proc"].poll() is not None
+            if not ended and not self._space_blocked and not self._sample_is_stalled(rec):
                 return True
-            stalled = self._recs.pop(room_id, None)
-        if stalled:
-            self._logger.warning(
-                f"[{room_id}] 整场录制进程仍在但文件已 {self._stall_seconds}s 无增长，准备换流续录"
-            )
-            self._kill_proc(stalled["proc"])
-            self._finalize_segment(room_id, stalled, "stalled", stalled["proc"].poll())
+            reason = "ffmpeg_exit" if ended else ("disk_low" if self._space_blocked else "stalled")
+        if not ended:
+            self._logger.warning("[%s] 录制停止并保留分段：%s", room_id, reason)
+            self._stop_capture_proc(rec["proc"])
+            if rec["proc"].poll() is None:
+                self._logger.error("[%s] 旧写入进程尚未结束，拒绝重复起录", room_id)
+                return True
+        with self._lock:
+            if self._recs.get(room_id) is not rec:
+                return True
+            self._recs.pop(room_id, None)
+        self._finalize_segment(room_id, rec, reason, rec["proc"].poll())
         return False
 
     @staticmethod
@@ -2603,6 +2688,9 @@ class FullRecorder:
         except OSError:
             size = 0
         last_size = int(rec.get("last_size", -1))
+        media_ts = (rec.get("progress") or {}).get("last_media_ts", 0)
+        if media_ts > rec.get("last_growth_ts", 0):
+            rec["last_growth_ts"] = media_ts
         if size > last_size:
             rec["last_size"] = size
             rec["last_growth_ts"] = now_ts
@@ -2698,6 +2786,7 @@ class FullRecorder:
         if error_kind:
             segment["ffmpeg_error_kind"] = error_kind
             self._logger.info("[%s] 录制分段 FFmpeg 诊断：%s (rc=%s)", room_id, error_kind, exit_code)
+        segment.update(rec.get("progress") or {})
         segment["integrity"] = self._probe_file(rec["path"])
         if rec.get("trace"):
             integrity = segment["integrity"]
@@ -2709,7 +2798,8 @@ class FullRecorder:
             self._logger.warning(f"[{room_id}] 录制分段验收异常：{rec['path']}")
 
     def _close_session(self, room_id: int, status: str = "completed") -> None:
-        session = self._sessions.pop(room_id, None)
+        with self._lock:
+            session = self._sessions.pop(room_id, None)
         if not session:
             return
         session["ended_at"] = self._iso_now()
@@ -2772,6 +2862,7 @@ class FullRecorder:
 
         segments = []
         skipped = []
+        accepted_attempts = []
         attempts = session.get("segments") or []
         for index, item in enumerate(attempts):
             raw_path = item.get("path")
@@ -2779,6 +2870,7 @@ class FullRecorder:
             integrity = item.get("integrity") or {}
             if path and path.is_file() and path.stat().st_size > 0 and integrity.get("status") in ("ok", "unavailable"):
                 segments.append(path)
+                accepted_attempts.append(item)
             elif (index == len(attempts) - 1 and segments and session.get("status") == "completed"
                   and integrity.get("byte_size") == 0 and (not path or not path.exists() or path.stat().st_size == 0)
                   and item.get("exit_reason") == "stream_ended"
@@ -2803,7 +2895,15 @@ class FullRecorder:
         title = _safe_recording_name(session.get("title"), "直播")
         session_id = str(session.get("session_id") or f"{room_id}_{int(time.time())}")
         timestamp = session_id.split(f"{room_id}_", 1)[-1].rsplit('_', 1)[0]
-        label = "缺段_部分录像" if skipped else "完整"
+        reasons = {s.get("exit_reason") for s in attempts}
+        disk_stop = "disk_low" in reasons
+        # Joining decodable files cannot prove seamless coverage across a lost
+        # stream. A final clean EOF without any later media is a normal end.
+        reconnected = any(s.get("exit_reason") == "ffmpeg_exit" for s in accepted_attempts[:-1])
+        interrupted = session.get("status") == "interrupted" or reconnected or bool(
+            reasons & {"monitor_shutdown", "monitor_interrupted", "stalled"})
+        label = ("缺段_部分录像" if skipped else
+                 "中断_部分录像" if disk_stop or interrupted else "完整")
         base = f"{streamer}_{title}_{timestamp}"
         output = Path(self._record_dir) / f"{base}_{label}.mp4"
         trimmed_output = output.with_name(f"{base}_裁尾恢复_部分录像.mp4")
@@ -2823,12 +2923,15 @@ class FullRecorder:
         if ok:
             trimmed = Path(detail) == trimmed_output
             package.update({
-                "status": "partial" if skipped or trimmed else "completed",
+                "status": "partial" if skipped or trimmed or disk_stop or interrupted else "completed",
                 "output_path": detail,
                 "cover_path": str(cover_path) if cover_path else None,
                 "segment_count": len(segments),
-                "error": ("含小范围裁尾，原片已保留" if trimmed else None)
-                or (f"缺少或无效的分段共 {len(skipped)} 个" if skipped else None),
+                "error": ("低磁盘保护曾中断录制" if disk_stop else None)
+                or ("含小范围裁尾，原片已保留" if trimmed else None)
+                or (f"缺少或无效的分段共 {len(skipped)} 个" if skipped else None)
+                or ("断流后已续录，无法确认分段之间连续" if reconnected else None)
+                or ("录制曾中断，覆盖时间可能不完整" if interrupted else None),
             })
             self._logger.info(
                 f"[{room_id}] 本场录像已自动打包：{detail}"
@@ -2840,44 +2943,22 @@ class FullRecorder:
 
     def start(self, room_id: int, stream_url: str = "", fetch_url_fn=None, *,
               title: str = "", streamer_name: str = "", cover_url: str = "",
-              history: int = 0, fallback_fetch_url_fn=None, trace=None, event: str = "") -> bool:
+              history: int = 0, fallback_fetch_url_fn=None, trace=None, event: str = "",
+              cancelled: Optional[threading.Event] = None) -> bool:
         """为房间启动整场录制。stream_url 为空时尝试 fetch_url_fn(room_id) 取。
 
         返回是否真正启动。已在录 / 未启用 / 取不到流地址 / 磁盘不足 → 返回 False。
         """
         if not self._enabled:
             return False
-        # 先检查已有进程。除了 poll()，还检查输出是否持续增长，识别 ffmpeg 假活。
-        finished = None
-        finish_reason = ""
-        finish_code = None
-        with self._lock:
-            existing = self._recs.get(room_id)
-            if existing and existing["proc"].poll() is None:
-                if not self._sample_is_stalled(existing):
-                    return True
-                self._recs.pop(room_id, None)
-                finished = existing
-                finish_reason = "stalled"
-                self._logger.warning(
-                    f"[{room_id}] 整场录制进程仍在但文件已 {self._stall_seconds}s 无增长，准备换流续录"
-                )
-            if existing:
-                if finished is None:
-                    finish_code = existing["proc"].poll()
-                    self._recs.pop(room_id, None)
-                    finished = existing
-                    finish_reason = "ffmpeg_exit"
-                    self._logger.warning(
-                        f"[{room_id}] 整场录制 ffmpeg 已退出(rc={finish_code})，准备用新流地址续录"
-                    )
-        if finished:
-            if finish_reason == "stalled":
-                self._kill_proc(finished["proc"])
-                finish_code = finished["proc"].poll()
-            self._finalize_segment(room_id, finished, finish_reason, finish_code)
+        if cancelled is not None and cancelled.is_set():
+            return False
+        if self.is_healthy(room_id):
+            return True
         if not stream_url and fetch_url_fn:
             stream_url = fetch_url_fn(room_id) or ""
+        if cancelled is not None and cancelled.is_set():
+            return False
         if trace and event:
             trace.mark(event, "stream_resolved", available=bool(stream_url), protocol=media_protocol(stream_url))
         if not stream_url:
@@ -2890,7 +2971,7 @@ class FullRecorder:
             self._logger.warning(f"[{room_id}] 整场录制：建保存目录失败: {e}")
             return False
         free = self._disk_free(str(record_dir))
-        if 0 <= free < MIN_DISK_FREE_FOR_RECORD:
+        if self._space_blocked or 0 <= free < MIN_DISK_FREE_FOR_RECORD:
             self._logger.warning(
                 f"[{room_id}] 整场录制：磁盘剩余 {free//1024//1024}MB < 1GB，拒绝启动录制"
             )
@@ -2909,11 +2990,17 @@ class FullRecorder:
         args = with_hls_history(args, history)
         historical = "-live_start_index" in args
         traced = bool(trace and event)
-        ready = threading.Event() if historical and fallback_fetch_url_fn is not None else None
+        allow_fallback = historical and fallback_fetch_url_fn is not None
+        ready = threading.Event()
+        progress = {}
         attempt = ts
-        if traced or ready is not None:
-            args[1:1] = ["-progress", "pipe:1"]
+        args[1:1] = ["-progress", "pipe:1"]
         with self._lock:
+            # Resolving the URL can take seconds. A concurrent request may
+            # already have installed a writer while we were outside the lock.
+            if (room_id in self._recs or self._space_blocked
+                    or (cancelled is not None and cancelled.is_set())):
+                return False
             diagnostics = None
             try:
                 try:
@@ -2922,7 +3009,7 @@ class FullRecorder:
                     self._logger.warning("[%s] 无法创建 FFmpeg 诊断缓冲，继续尝试录制", room_id)
                 proc = subprocess.Popen(
                     args, stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE if traced or ready is not None else subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
                     stderr=diagnostics or subprocess.DEVNULL,
                     creationflags=(subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0),
                 )
@@ -2936,8 +3023,7 @@ class FullRecorder:
             if traced:
                 trace.mark(event, "ffmpeg_started", attempt=attempt, protocol=media_protocol(stream_url),
                            history_segments=history if historical else 0)
-            if traced or ready is not None:
-                watch_muxed_media(proc.stdout, trace, event, attempt, ready=ready)
+            watch_muxed_media(proc.stdout, trace, event, attempt, ready=ready, progress=progress)
             session = self._ensure_session(
                 room_id, title=title, streamer_name=streamer_name, cover_url=cover_url
             )
@@ -2952,6 +3038,7 @@ class FullRecorder:
                 "trace": trace,
                 "trace_event": event,
                 "trace_attempt": attempt,
+                "progress": progress,
             }
             self._recs[room_id] = rec
             session["segments"].append({
@@ -2964,39 +3051,62 @@ class FullRecorder:
             })
             self._write_manifest(session)
             self._capture_cover(session)
-        self._logger.info(f"[{room_id}] 整场录制已启动：{out_path}")
-        if ready is not None:
-            deadline = time.monotonic() + 10
-            while proc.poll() is None and time.monotonic() < deadline:
-                if ready.wait(0.2):
-                    return True
-            stalled_at_start = proc.poll() is None
+        # A launched FFmpeg can exit on its first HTTP request. Only acknowledge media,
+        # never Popen success. This wait is on the room worker, not the polling thread.
+        deadline = time.monotonic() + (10 if allow_fallback else 18)
+        while proc.poll() is None and time.monotonic() < deadline:
+            if cancelled is not None and cancelled.is_set():
+                return False  # stop() or stop_all() owns finalization after joining this worker
+            if ready.wait(0.15):
+                break
+        timed_out = proc.poll() is None and not ready.is_set()
+        def has_media():
             try:
-                has_bytes = out_path.stat().st_size > 0
-            except FileNotFoundError:
-                has_bytes = False
-            if not (ready.is_set() or has_bytes):
-                if stalled_at_start:
-                    self._stop_capture_proc(proc)
-                # FFmpeg can flush a buffered fragment during shutdown.
-                # Keep that attempt intact if anything appeared before exit.
-                if proc.poll() is None or ready.is_set() or (out_path.exists() and out_path.stat().st_size):
-                    return True
-                if traced:
-                    trace.mark(event, "hls_history_fallback", attempt=attempt,
-                               reason="startup_timeout" if stalled_at_start else "exited_without_media")
-                return self.start(room_id, fetch_url_fn=fallback_fetch_url_fn, title=title,
-                                  streamer_name=streamer_name, cover_url=cover_url, trace=trace, event=event)
-        return True
+                # A bare FLV header does not qualify. Support progress-pipe failures
+                # without killing a writer whose output is already substantial.
+                return ready.is_set() or out_path.stat().st_size >= 65536
+            except OSError:
+                return ready.is_set()
+        if proc.poll() is not None and not ready.is_set():
+            ready.wait(0.12)  # allow the final progress record to drain on a short stream
+        if has_media():
+            rec["media_confirmed"] = True
+            self._logger.info("[%s] 整场录制已写入媒体：%s", room_id, out_path)
+            return True
+        if timed_out:
+            self._stop_capture_proc(proc)
+        if proc.poll() is None:
+            return False  # keep ownership if Windows did not finish stopping it
+        with self._lock:
+            if self._recs.get(room_id) is not rec:
+                return False
+            del self._recs[room_id]
+        reason = "startup_timeout" if timed_out else "ffmpeg_exit"
+        self._finalize_segment(room_id, rec, reason, proc.poll())
+        if traced:
+            trace.mark(event, "capture_start_incomplete", attempt=attempt, reason=reason)
+        if allow_fallback and not (cancelled is not None and cancelled.is_set()):
+            if traced:
+                trace.mark(event, "hls_history_fallback", attempt=attempt, reason=reason)
+            return self.start(room_id, fetch_url_fn=fallback_fetch_url_fn, title=title,
+                              streamer_name=streamer_name, cover_url=cover_url, trace=trace, event=event, cancelled=cancelled)
+        return False
 
     def stop(self, room_id: int):
         """停止该房间录制（文件保留）。"""
         with self._lock:
-            rec = self._recs.pop(room_id, None)
+            rec = self._recs.get(room_id)
         if not rec:
             self._close_session(room_id)
             return
         self._stop_capture_proc(rec["proc"])
+        if rec["proc"].poll() is None:
+            self._logger.error("[%s] 写入进程尚未退出，保留当前分段，不提前收尾", room_id)
+            return
+        with self._lock:
+            if self._recs.get(room_id) is not rec:
+                return
+            del self._recs[room_id]
         self._finalize_segment(room_id, rec, "stream_ended", rec["proc"].poll())
         self._close_session(room_id)
         self._logger.info(f"[{room_id}] 整场录制已停止：{rec['path']}")
@@ -3004,9 +3114,15 @@ class FullRecorder:
     def stop_all(self):
         with self._lock:
             recs = list(self._recs.items())
-            self._recs.clear()
         for rid, rec in recs:
             self._stop_capture_proc(rec["proc"])
+            if rec["proc"].poll() is None:
+                self._logger.error("[%s] 写入进程未退出，跳过打包并保留现场", rid)
+                continue
+            with self._lock:
+                if self._recs.get(rid) is not rec:
+                    continue
+                del self._recs[rid]
             self._finalize_segment(rid, rec, "monitor_shutdown", rec["proc"].poll())
             self._close_session(rid, status="interrupted")
 
@@ -3019,7 +3135,7 @@ class FullRecorder:
             proc.stdin.write(b"q\n")
             proc.stdin.flush()
             proc.wait(timeout=3)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
             cls._kill_proc(proc)
 
     @staticmethod
@@ -3029,8 +3145,11 @@ class FullRecorder:
                 proc.terminate()
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
+                try:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass  # The caller checks poll() before detaching any writer.
             except OSError:
                 pass
 
@@ -3854,6 +3973,15 @@ DEFAULT_PHONE_COOLDOWN = 3600
 DEFAULT_NTFY_SERVER = "https://ntfy.sh"
 
 
+def _close_http_error(error):
+    """HTTPError owns an open response even when urlopen never returns."""
+    if isinstance(error, urllib.error.HTTPError):
+        try:
+            error.close()
+        except OSError:
+            pass
+
+
 class NtfyNotifier:
     """ntfy.sh 推送通知（叫醒通道 B）。
 
@@ -3918,6 +4046,7 @@ class NtfyNotifier:
             if trace:
                 trace.mark(event, "notification_remote_ack", channel="ntfy")
         except Exception as e:
+            _close_http_error(e)
             if trace:
                 trace.mark(event, "notification_failed", channel="ntfy")
             if room_id is not None:
@@ -4001,6 +4130,7 @@ class PhoneNotifier:
                 resp.read()
             self._logger.info(f"[{room_id}] 电话通知已拨出（Twilio）")
         except Exception as e:
+            _close_http_error(e)
             with self._lock:
                 if sent_at is not None and self._last_sent.get(room_id) == sent_at:
                     self._last_sent.pop(room_id, None)
@@ -4176,6 +4306,8 @@ class FeishuNotifier:
             raw = e.read().decode("utf-8", errors="replace")
         except Exception:
             return f"HTTP {e.code} {e.reason}"
+        finally:
+            _close_http_error(e)
         try:
             parsed = json.loads(raw)
             msg = parsed.get("msg") or parsed.get("message") or raw[:500]
@@ -4333,6 +4465,7 @@ class ReliableNotifier:
         return hashlib.sha256(raw).hexdigest()
 
     def _load(self):
+        fallback_loaded = False
         try:
             with open(self._outbox_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -4356,9 +4489,47 @@ class ReliableNotifier:
                         self._pending[item["id"]] = item
             if self._pending:
                 self._logger.warning(f"从备用队列恢复 {len(self._pending)} 条飞书通知")
-                self._persist_locked()
+                fallback_loaded = True
         except (FileNotFoundError, json.JSONDecodeError, IOError, TypeError, ValueError):
             pass
+        if self._coalesce_pending_locked() or fallback_loaded:
+            self._persist_locked()
+
+    def _coalesce_pending_locked(self) -> bool:
+        """按非空 dedup_key 收拢重复待发项，保留最新一条。"""
+        by_key: Dict[str, List[Tuple[str, dict]]] = {}
+        for mid, item in list(self._pending.items()):
+            dk = str(item.get("dedup_key") or "")
+            if dk:
+                by_key.setdefault(dk, []).append((mid, item))
+        removed = False
+        for entries in by_key.values():
+            if len(entries) <= 1:
+                continue
+            entries.sort(key=lambda pair: float(pair[1].get("created_at", 0)))
+            for mid, _ in entries[:-1]:
+                self._pending.pop(mid, None)
+                removed = True
+        return removed
+
+    def _has_pending_dedup_key(self, dedup_key: str) -> bool:
+        if not dedup_key:
+            return False
+        with self._lock:
+            return any(item.get("dedup_key") == dedup_key for item in self._pending.values())
+
+    def cancel_pending(self, dedup_key: str) -> int:
+        """撤销尚未发出的同 dedup_key 过期通知，返回移除条数。"""
+        if not dedup_key:
+            return 0
+        with self._lock:
+            stale_ids = [mid for mid, item in self._pending.items() if item.get("dedup_key") == dedup_key]
+            if not stale_ids:
+                return 0
+            for mid in stale_ids:
+                self._pending.pop(mid, None)
+            self._persist_locked()
+            return len(stale_ids)
 
     def _persist_locked(self) -> bool:
         payload = {
@@ -4395,10 +4566,22 @@ class ReliableNotifier:
             if existing:
                 existing["next_attempt"] = min(float(existing.get("next_attempt", now)), now + 30)
             else:
+                replaced_next = None
+                if dedup_key:
+                    same_key_ids = [
+                        mid for mid, item in self._pending.items()
+                        if item.get("dedup_key") == dedup_key
+                    ]
+                    for mid in same_key_ids:
+                        prev = self._pending.pop(mid, None)
+                        if prev is not None:
+                            prev_next = float(prev.get("next_attempt", now + 30))
+                            replaced_next = prev_next if replaced_next is None else min(replaced_next, prev_next)
                 if len(self._pending) >= self.MAX_PENDING:
                     oldest = min(self._pending.values(), key=lambda x: x.get("created_at", 0))
                     self._pending.pop(oldest["id"], None)
                     self._logger.error("飞书待发队列已满，丢弃最旧的一条通知")
+                next_attempt = min(replaced_next, now + 30) if replaced_next is not None else now + 30
                 self._pending[message_id] = {
                     "id": message_id,
                     "title": title,
@@ -4406,7 +4589,7 @@ class ReliableNotifier:
                     "dedup_key": dedup_key,
                     "created_at": now,
                     "attempts": 0,
-                    "next_attempt": now + 30,
+                    "next_attempt": next_attempt,
                 }
             persisted = self._persist_locked()
             if not persisted:
@@ -4452,13 +4635,24 @@ class ReliableNotifier:
         if dedup_key and self._notifier._should_dedup(dedup_key):
             self._logger.debug(f"跳过重复通知: {dedup_key}")
             return False
-        # Robin 是独立可靠通道，只在业务事件第一次进入时排队。飞书重试不会
-        # 再次生成 Robin 事件，避免跨分钟重试造成手机端重复提醒。
-        if self._relay_notify:
+        # Robin 是独立可靠通道，只在业务事件第一次进入时排队。飞书重试或同一
+        # dedup_key 已在待发队列里时，不再重复生成 Robin 事件，避免跨分钟重复提醒。
+        if dedup_key.startswith("target_probe_failed:"):
+            # A changing failure count is still the same incident. Do not send
+            # ahead of its backoff, or reset its attempt count on each poll.
+            with self._lock:
+                pending = next((p for p in self._pending.values() if p.get("dedup_key") == dedup_key), None)
+                if pending is not None:
+                    pending.update(title=title, content=content)
+                    return self._persist_locked() or self._append_fallback_locked(pending)
+        already_pending = self._has_pending_dedup_key(dedup_key)
+        if self._relay_notify and not already_pending:
             publish_robin()
         message_id = self._message_id(title, content, dedup_key)
         if self._notifier.send_alert(title, content, dedup_key):
             self._remove(message_id)
+            if dedup_key:
+                self.cancel_pending(dedup_key)
             return True
         # True 表示消息已送达或已可靠写入待发队列；调用方可以安全推进业务状态。
         return self._enqueue(title, content, dedup_key)
@@ -4471,7 +4665,9 @@ class ReliableNotifier:
                    if float(item.get("next_attempt", 0)) <= now]
         due.sort(key=lambda x: x.get("created_at", 0))
         for item in due[:max_items]:
-            if self._notifier.send_alert(item["title"], item["content"], dedup_key=""):
+            key = str(item.get("dedup_key") or "")
+            retry_key = key if key.startswith("target_probe_failed:") else ""
+            if self._notifier.send_alert(item["title"], item["content"], dedup_key=retry_key):
                 self._remove(item["id"])
                 self._logger.info("一条待发飞书通知重试成功")
                 continue
@@ -4504,6 +4700,9 @@ class DryRunNotifier:
         return None
 
     def retry_pending(self, max_items: int = 3) -> int:
+        return 0
+
+    def cancel_pending(self, dedup_key: str) -> int:
         return 0
 
 
@@ -5046,7 +5245,8 @@ class LiveMonitor:
                  twilio_from_number: str = "", phone_to_number: str = "", phone_twiml_url: str = "",
                  phone_cooldown: int = DEFAULT_PHONE_COOLDOWN,
                  recovery_probe_seconds: int = 60, rate_limit_cooldown_seconds: int = 300,
-                 round_resume_seconds: int = 300, hls_history_rooms=None, event_observer_room: int = 0):
+                 round_resume_seconds: int = 300, hls_history_rooms=None, event_observer_room: int = 0,
+                 event_hint_recheck: bool = True):
         valid = [r for r in room_ids if r and r > 0]
         self.room_ids: List[int] = valid
         self.interval = interval
@@ -5055,6 +5255,10 @@ class LiveMonitor:
         self.round_resume_seconds = max(0, round_resume_seconds)
         self._hls_history_rooms = hls_history_rooms or {}
         self._event_observer_room = event_observer_room
+        self._event_hint_recheck = event_hint_recheck
+        self._live_hint = threading.Event()
+        self._hint_future = None
+        self._hint_after = 0.0
         self._capture_trace = None
         self._observer = None
         self._confirmed_offline_at = {}
@@ -5116,6 +5320,10 @@ class LiveMonitor:
         self._full_recorder: Optional[FullRecorder] = None
         # 每场直播录制启动失败只提醒一次；成功启动或下播后清除。
         self._record_start_failure_alerted: set = set()
+        self._confirmed_capture_rooms = set()
+        self._capture_retry = {}  # room -> (consecutive starts, earliest monotonic retry)
+        self._next_disk_sample = 0.0
+        self._space_alerts = set()
         self._sc_trigger_clip = sc_trigger_clip
         self._sc_trigger_cooldown = sc_trigger_cooldown
         self._danmu_burst_clip = danmu_burst_clip
@@ -5159,6 +5367,7 @@ class LiveMonitor:
         self._check_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
         self._capture_pool = None
         self._capture_starts = {}
+        self._capture_cancel = {}
         self._live_alerts = None
         self._live_observations = {}
         self._state_write_failures = 0
@@ -5268,7 +5477,13 @@ class LiveMonitor:
     def _write_heartbeat(self, status: str, room_id: Optional[int] = None,
                          room_states: Optional[Dict[str, Dict[str, Any]]] = None) -> bool:
         try:
-            return atomic_write_json(self._heartbeat_file, {
+            if getattr(self, "_media_probe", None):
+                busy = bool(self._confirmed_capture_rooms or
+                            (self._full_recorder and self._full_recorder._package_running) or
+                            any(self._capture_pending(r) or (self._full_recorder and self._full_recorder.is_running(r))
+                                or (self._replay and self._replay.is_running(r)) for r in self._rooms))
+                self._media_tools = self._media_probe.snapshot(busy=busy)
+            payload = {
                 # Epoch avoids timezone ambiguity in watchdog health checks.
                 "last_check_ts": time.time(),
                 "last_check": datetime.now().astimezone().isoformat(),
@@ -5276,6 +5491,10 @@ class LiveMonitor:
                 "status": status,
                 "room_id": room_id,
                 "rooms": list(self._rooms.keys()),
+                "packaging": bool(self._full_recorder and self._full_recorder._package_running),
+                "media_tools": getattr(self, "_media_tools", {}),
+                "recording_disk": (dict(self._full_recorder._disk_snapshot)
+                                   if isinstance(self._full_recorder, FullRecorder) else None),
                 # Multi-room consumers must not infer every room's state from
                 # the legacy aggregate status. Keep those fields above for
                 # older watchdogs, and expose the complete snapshot here.
@@ -5289,14 +5508,37 @@ class LiveMonitor:
                         }
                     } if room_id is not None else {})
                 ),
-            }, self._logger)
+            }
+            if atomic_write_json(self._heartbeat_file, payload, self._logger):
+                self._published_heartbeat = payload
+                return True
+            return False
         except Exception as e:
             self._logger.error(f"写入心跳失败 {self._heartbeat_file}: {e}")
             return False
 
-    def _is_recording(self, room_id: int) -> bool:
-        return any(recorder is not None and recorder.is_running(room_id)
-                   for recorder in (self._full_recorder, self._replay))
+    def _capture_flags(self, room_id: int) -> dict:
+        recorder = self._full_recorder
+        if isinstance(recorder, FullRecorder):
+            writing, waiting = recorder.capture_flags(room_id)
+        else:
+            writing, waiting = bool(recorder and recorder.is_running(room_id)), False
+        return dict(recording=bool(writing or (self._replay and self._replay.is_running(room_id))),
+                    capture_start_pending=waiting or self._capture_pending(room_id))
+
+    def _refresh_capture_flags(self):
+        """Update transitions between polls without making an old room probe look fresh."""
+        snapshot = getattr(self, "_published_heartbeat", None)
+        if not snapshot or not isinstance(self._full_recorder, FullRecorder):
+            return
+        states = snapshot["room_states"].copy()
+        for rid in self._record_rooms:
+            key = str(rid)
+            if key in states:
+                states[key] = dict(states[key], **self._capture_flags(rid))
+        next_value = dict(snapshot, room_states=states, packaging=bool(self._full_recorder._package_running))
+        if next_value != snapshot and atomic_write_json(self._heartbeat_file, next_value, self._logger):
+            self._published_heartbeat = next_value
 
     def _write_heartbeat_snapshot(
             self,
@@ -5310,8 +5552,8 @@ class LiveMonitor:
             room_states[str(rid)] = {
                 "status": status,
                 "active": result == CheckResult.LIVE,
-                "capture_start_pending": self._capture_pending(rid),
-                "recording": self._is_recording(rid),
+                "live_event_id": self._capture_event(self._rooms[rid]) if result == CheckResult.LIVE else "",
+                **self._capture_flags(rid),
                 "consecutive_failures": self._rooms[rid].probe_failure_streak,
                 "checked_at_ts": checked_at,
             }
@@ -5469,6 +5711,7 @@ class LiveMonitor:
         if (current_live and rs.last_live_state is True and started_at is not None
                 and isinstance(rs.last_live_ts, (int, float)) and started_at > rs.last_live_ts + 5):
             self._logger.info("[%s] 平台确认是监控空档后新开的一场，重新建立开播与录制状态", room_id)
+            self._wait_capture_start(room_id)
             self._stop_full_record(room_id)
             rs.last_live_state = False
             rs.live_since_before_round = None
@@ -5477,6 +5720,8 @@ class LiveMonitor:
             rs.last_stop_time = None
             is_first_check = False
 
+        if current_live and rs.last_live_state is not True and not persist:
+            self._protect_new_live_room(room_id, now_ts)
         self._handle_unhealthy_recovery(rs, result, now_str, room_url)
 
         # 风控恢复：只要本次不是风控结果，就认为已脱离风控状态（避免漏报）。
@@ -5755,11 +6000,16 @@ class LiveMonitor:
         elif result == CheckResult.ROUND:
             self._live_observations.pop(room_id, None)
         if current_live:
+            self._confirmed_capture_rooms.add(room_id)
             history = self._hls_history_rooms.get(room_id, 0) if fresh_start else 0
             if history:
                 self._schedule_capture(room_id, status, history=history)
             else:
                 self._schedule_capture(room_id, status)
+        else:
+            # Preserve a running writer through transient API errors. Do not open
+            # new connections until the room itself is confirmed live again.
+            self._confirmed_capture_rooms.discard(room_id)
 
         # —— 标题 / 分区变化通知 ——
         # 仅在拿到有效状态、且本房间当前在播时才比较；避免未开播时的空标题噪音。
@@ -5790,7 +6040,7 @@ class LiveMonitor:
                     str(room_id): {
                         "status": result.name,
                         "active": result == CheckResult.LIVE,
-                        "recording": self._is_recording(room_id),
+                        **self._capture_flags(room_id),
                         "checked_at_ts": now_ts,
                     }
                 },
@@ -5936,26 +6186,96 @@ class LiveMonitor:
         return future is not None and not future.done()
 
     def _wait_capture_start(self, room_id):
+        cancellation = self._capture_cancel.get(room_id)
+        if cancellation is not None:
+            cancellation.set()
         future = self._capture_starts.pop(room_id, None)
         if future is not None and not future.cancel():
             try:
                 future.result()
             except Exception:
                 self._logger.exception(f"[{room_id}] 起录任务失败")
+        self._capture_cancel.pop(room_id, None)
 
-    def _schedule_capture(self, room_id, status, *, history=0):
+    def _service_captures(self):
+        """Called between HTTP checks. Never fetch or stop a process on this thread."""
+        recorder = self._full_recorder
+        if not self._running or not recorder or not self._capture_pool:
+            return
+        now = time.monotonic()
+        try:
+            if now >= self._next_disk_sample:
+                self._next_disk_sample = now + 5
+                disk = recorder.sample_storage()
+                if not disk["low"] and not disk["blocked"]:
+                    self._space_alerts.clear()
+                elif self._confirmed_capture_rooms & self._record_rooms:
+                    level = "blocked" if disk["blocked"] else "low"
+                    if level not in self._space_alerts and self._live_alerts:
+                        detail = ("已到录制保护线，保留原片，空间恢复后重试" if disk["blocked"]
+                                  else "继续录制，打包空间可能不足，请安排可用空间")
+                        if not disk["blocked"] and "capture_seconds_left" in disk:
+                            detail += f"。按近期写入速度估算，约 {disk['capture_seconds_left']//60} 分钟后触及录制保护线"
+                        if self._live_alerts.submit(
+                            f"bili-space:{level}:{int(time.time() // 3600)}",
+                            dict(title="B站录像磁盘空间不足", kind="recording_error",
+                                 content=f"剩余 {disk['free_bytes']/1024**3:.2f} GiB。{detail}",
+                                 occurred_at=datetime.now().astimezone().isoformat()),
+                            self._notifier.live_channels()):
+                            self._space_alerts.add(level)
+        except Exception:
+            self._logger.exception("录制空间采样或告警失败，保留现有录制")
+        for rid in self._record_rooms:
+            try:
+                if self._capture_pending(rid):
+                    continue
+                if recorder._space_blocked:
+                    if recorder.is_running(rid):
+                        self._schedule_capture(rid, None, storage_stop=True)
+                    continue
+                if self._net_is_down or rid not in self._confirmed_capture_rooms:
+                    continue
+                if not recorder.needs_attention(rid):
+                    # Require sustained progress before allowing a new incident.
+                    if now >= self._capture_retry.get(rid, (0, 0))[1] + 10:
+                        self._capture_retry.pop(rid, None)
+                        self._record_start_failure_alerted.discard(rid)
+                    continue
+                if now >= self._capture_retry.get(rid, (0, 0))[1]:
+                    self._schedule_capture(rid, self._rooms[rid].last_status)
+            except Exception:
+                self._logger.exception("[%s] 录制巡检异常，其他房间继续运行", rid)
+        try:
+            self._refresh_capture_flags()
+        except Exception:
+            self._logger.exception("录制状态更新失败，保留现有写入进程")
+
+    def _schedule_capture(self, room_id, status, *, history=0, storage_stop=False):
         if room_id not in self._record_rooms and not (self._replay and self._replay.available):
             return
         if self._capture_pending(room_id):
             return
         self._wait_capture_start(room_id)
+        cancelled = self._capture_cancel[room_id] = threading.Event()
         def ensure_started():
+            if cancelled.is_set():
+                return
+            if storage_stop:
+                self._full_recorder.is_healthy(room_id)
+                return
             if room_id in self._record_rooms and self._full_recorder and not self._full_recorder.is_healthy(room_id):
-                if history:
-                    self._start_full_record(room_id, status, history=history)
-                else:
-                    self._start_full_record(room_id, status)
-            if self._replay and self._replay.available and not self._replay.is_running(room_id):
+                count, due = self._capture_retry.get(room_id, (0, 0))
+                if time.monotonic() >= due and getattr(self._full_recorder, "_space_blocked", False) is not True:
+                    delay = min(60, 3 * 2 ** min(count, 5))
+                    self._capture_retry[room_id] = (count+1, time.monotonic()+delay)
+                    try:
+                        if history:
+                            self._start_full_record(room_id, status, history=history)
+                        else:
+                            self._start_full_record(room_id, status)
+                    finally:
+                        self._capture_retry[room_id] = (count+1, time.monotonic()+delay)
+            if not cancelled.is_set() and self._replay and self._replay.available and not self._replay.is_running(room_id):
                 self._start_replay(room_id)
         if self._capture_pool is not None:
             self._capture_starts[room_id] = self._capture_pool.submit(ensure_started)
@@ -5987,7 +6307,8 @@ class LiveMonitor:
         if not (self._full_recorder and self._checker):
             return
         try:
-            options = {}
+            cancelled = getattr(self, "_capture_cancel", {}).get(room_id)
+            options = {"cancelled": cancelled} if cancelled is not None else {}
             load_stream = self._checker.extract_stream_url
             if history:
                 normal_urls = []
@@ -6010,8 +6331,13 @@ class LiveMonitor:
                 cover_url=(status.cover_url if status else ""),
                 **options,
             )
-            if started or self._full_recorder.is_running(room_id):
-                self._record_start_failure_alerted.discard(room_id)
+            if started or (cancelled is not None and cancelled.is_set()):
+                return
+            if (self._full_recorder.available and getattr(self, "_running", False)
+                    and self._capture_retry.get(room_id, (0,))[0] < 3):
+                return
+            if (isinstance(self._full_recorder, FullRecorder) and self._full_recorder.available
+                    and self._full_recorder.awaiting_end_check(room_id, self._rooms[room_id].last_live_ts or 0)):
                 return
             if room_id not in self._record_start_failure_alerted:
                 streamer_name = self._checker.resolve_streamer_name(room_id) or f"房间 {room_id}"
@@ -6022,7 +6348,7 @@ class LiveMonitor:
                         f"**主播**: {streamer_name}\n"
                         f"**房间号**: {room_id}\n"
                         f"**状态**: 已检测到开播，但录制工具不可用、未取得流地址或 FFmpeg 未成功启动\n"
-                        f"**处理**: 监控会在后续轮询中自动重试，不影响开播与下播通知"
+                        f"**处理**: 确认仍在直播时会自动重试，不影响开播与下播通知"
                 )
                 if self._live_alerts is not None:
                     state = self._rooms[room_id]
@@ -6042,6 +6368,8 @@ class LiveMonitor:
         if not self._full_recorder:
             return
         try:
+            self._confirmed_capture_rooms.discard(room_id)
+            self._capture_retry.pop(room_id, None)
             self._full_recorder.stop(room_id)
             self._record_start_failure_alerted.discard(room_id)
         except Exception as e:
@@ -6054,13 +6382,29 @@ class LiveMonitor:
         summary = {
             "retry_pending": "暂未完成，将在监控运行时继续尝试",
             "failed": "自动收尾失败，需要检查此场录像",
-            "partial": "已保存可用成品，发现缺段或做过小范围裁尾",
+            "partial": "已保存部分录像，" + (package.get("error") or "无法确认覆盖完整"),
         }[package["status"]]
         name = session.get("streamer_name") or f"房间 {session.get('room_id')}"
+        parts = session.get("segments") or []
+        present = missing = 0
+        for part in parts:
+            try:
+                if not part.get("path"):
+                    continue
+                if Path(part["path"]).stat().st_size > 0:
+                    present += 1
+                else:
+                    missing += 1
+            except FileNotFoundError:
+                missing += 1
+            except OSError:
+                continue
+        evidence = (f"现有非空文件 {present}，原路径缺失或为空 {missing}，未核实 {len(parts)-present-missing}"
+                    if parts else "没有可核查的分段清单")
         return self._live_alerts.submit(
             f"bili-package-problem:{session['session_id']}:{package['status']}",
             dict(title=f"⚠️ {name} 录像收尾提醒",
-                 content=f"**状态**: {summary}\n**会话**: {session['session_id']}\n**原始录像**: 已保留",
+                 content=f"**状态**: {summary}\n**会话**: {session['session_id']}\n**原始录像**: {evidence}",
                  kind="recording_error", occurred_at=datetime.now().astimezone().isoformat()),
             self._notifier.live_channels(),
         )
@@ -6186,7 +6530,7 @@ class LiveMonitor:
             self._ntfy._enabled = saved_ntfy
             self._phone._enabled = saved_phone
 
-    def _protect_new_live_room(self, rid):
+    def _protect_new_live_room(self, rid, started):
         # Capture can now start while another room is still polling. Keep all
         # other rooms' last published flags until the complete round is ready.
         try:
@@ -6194,9 +6538,40 @@ class LiveMonitor:
                 rooms = json.load(handle).get("room_states", {})
         except (OSError, ValueError):
             rooms = {}
-        rooms[str(rid)] = dict(status="LIVE", active=True, recording=self._is_recording(rid),
+        rooms[str(rid)] = dict(status="LIVE", active=True, **self._capture_flags(rid),
+                               live_event_id=f"bili-live:{rid}:{started}",
                                checked_at_ts=time.time())
         self._write_heartbeat("LIVE", rid, room_states=rooms)
+
+    def _service_live_hint(self, remaining):
+        """The socket only asks for an earlier authoritative check for its one room."""
+        rid = self._event_observer_room
+        if not self._event_hint_recheck or rid not in self._rooms or not self._check_pool:
+            return
+        rs = self._rooms[rid]
+        if self._hint_future is not None:
+            if not self._hint_future.done():
+                self._live_hint.clear()
+                return
+            future, self._hint_future = self._hint_future, None
+            try:
+                result, status = future.result()
+                self._capture_trace.mark(f"bili-shadow:{rid}", "hint_confirmed", state=result.name)
+                if result == CheckResult.LIVE and rs.last_live_state is False and self._running:
+                    self._handle_result(rs, result, status, persist=False)
+                    self._save_state()
+            except Exception:
+                self._logger.exception("[%s] 开播线索复核失败，继续正常轮询", rid)
+        if not self._live_hint.is_set():
+            return
+        self._live_hint.clear()
+        if (not self._running or self._net_is_down or rs.last_live_state is not False
+                or rs.was_rate_limited or rs.probe_failure_streak or remaining < 5
+                or time.monotonic() < self._hint_after):
+            return
+        self._hint_after = time.monotonic() + 30
+        self._capture_trace.mark(f"bili-shadow:{rid}", "hint_recheck")
+        self._hint_future = self._check_pool.submit(self._checker.check, rid)
 
     def _check_all_rooms(self) -> bool:
         """Handle each completed check on the monitor thread, then publish one snapshot."""
@@ -6215,7 +6590,8 @@ class LiveMonitor:
             if rid == self._event_observer_room and self._capture_trace:
                 self._capture_trace.mark(f"bili-shadow:{rid}", "http_observation", state=result.name)
                 if self._observer is None and status and status.room_id and _ws_client is not None:
-                    self._observer = LiveEventObserver(rid, status.room_id, self._capture_trace, self._logger)
+                    self._observer = LiveEventObserver(rid, status.room_id, self._capture_trace,
+                                                       self._logger, self._live_hint.set if self._event_hint_recheck else None)
                     self._observer.start()
                 if self._observer:
                     self._observer.sample()
@@ -6223,38 +6599,64 @@ class LiveMonitor:
             if result in (CheckResult.LIVE, CheckResult.NOT_LIVE, CheckResult.ROUND):
                 rs.probe_failure_streak = 0
                 self._notifier.reset_dedup(f"target_probe_failed:{rid}")
+                cancel_pending = getattr(self._notifier, "cancel_pending", None)
+                if callable(cancel_pending):
+                    cancel_pending(f"target_probe_failed:{rid}")
             else:
                 rs.probe_failure_streak += 1
-                if rs.probe_failure_streak >= 3:
-                    name = (rs.last_status.streamer_name if rs.last_status else "") or f"房间 {rid}"
-                    try:
-                        self._notifier.send_alert(title=f"⚠️ {name} 检测持续异常",
-                            content=f"B站 {name}（{rid}）连续 {rs.probe_failure_streak} 次检测异常（{result.name}），其它房间正常不代表本房间正常。程序继续有界重试，不因此重启。",
-                            dedup_key=f"target_probe_failed:{rid}")
-                    except Exception:
-                        self._logger.exception(f"[{rid}] 逐目标异常告警失败，继续监控")
-            if result == CheckResult.LIVE and len(self.room_ids) > 1 and self._rooms[rid].last_live_state is not True:
-                self._protect_new_live_room(rid)
             try:
                 self._handle_result(self._rooms[rid], result, status, persist=False)
             except Exception:
                 self._logger.exception(f"[{rid}] 处理结果异常")
 
-        if len(self.room_ids) == 1:
+        if len(self.room_ids) == 1 and self._check_pool is None:
             rid = self.room_ids[0]
             handle(rid, lambda: self._checker.check(rid))
         else:
-            futures = {self._check_pool.submit(self._checker.check, rid): rid for rid in self.room_ids}
-            for future in concurrent.futures.as_completed(futures):
-                handle(futures[future], future.result)
+            # A slow hint confirmation can overlap the next poll. Join that
+            # request instead of racing two HTTP answers for the same room.
+            futures = {}
+            for rid in self.room_ids:
+                if rid == self._event_observer_room and self._hint_future is not None:
+                    future, self._hint_future = self._hint_future, None
+                else:
+                    future = self._check_pool.submit(self._checker.check, rid)
+                futures[future] = rid
+            while futures:
+                done, _ = concurrent.futures.wait(futures, timeout=1, return_when=concurrent.futures.FIRST_COMPLETED)
+                for future in done:
+                    handle(futures.pop(future), future.result)
+                self._service_captures()
+        any_reachable = any(result != CheckResult.NETWORK_DOWN for result, _ in results.values())
+        # 全网断网或网络静默期由网络断开/恢复机制统一处理，不再逐房间刷屏入队。
+        if any_reachable and not self._net_is_down:
+            for rid, (result, _status) in results.items():
+                if result in (CheckResult.LIVE, CheckResult.NOT_LIVE, CheckResult.ROUND):
+                    continue
+                rs = self._rooms[rid]
+                if rs.probe_failure_streak >= 3:
+                    name = (rs.last_status.streamer_name if rs.last_status else "") or f"房间 {rid}"
+                    try:
+                        self._notifier.send_alert(
+                            title=f"⚠️ {name} 检测持续异常",
+                            content=f"B站 {name}（{rid}）连续 {rs.probe_failure_streak} 次检测异常（{result.name}），其它房间正常不代表本房间正常。程序继续有界重试，不因此重启。",
+                            dedup_key=f"target_probe_failed:{rid}",
+                        )
+                    except Exception:
+                        self._logger.exception(f"[{rid}] 逐目标异常告警失败，继续监控")
         # 整轮处理完统一落盘一次（替代每房间各写一次）
         self._save_state()
         self._write_heartbeat_snapshot(results)
-        return any(result != CheckResult.NETWORK_DOWN for result, _ in results.values())
+        return any_reachable
 
     def _run_loop(self):
         self._running = True
+        self._media_probe = MediaTools(SCRIPT_DIR / ".runtime" / "media")
+        self._media_tools = self._media_probe.snapshot(busy=False)
         self._confirmed_offline_at.clear()
+        self._published_heartbeat = None
+        self._confirmed_capture_rooms.clear()
+        self._capture_retry.clear()
         for room_id, history in self._hls_history_rooms.items():
             if history and room_id in self._record_rooms:
                 self._logger.info("[%s] HLS 开播回补实验已启用，起点为播放列表倒数 %s 段", room_id, history)
@@ -6312,7 +6714,9 @@ class LiveMonitor:
         )
 
         # 多房间时初始化一次共享线程池；单房间不需要（_check_all_rooms 走直调分支）。
-        if len(self.room_ids) > 1:
+        self._live_hint.clear()
+        self._hint_future = None
+        if len(self.room_ids) > 1 or self._event_observer_room:
             workers = min(MAX_CHECK_WORKERS, len(self.room_ids))
             self._check_pool = concurrent.futures.ThreadPoolExecutor(
                 max_workers=workers, thread_name_prefix="room-check")
@@ -6335,7 +6739,10 @@ class LiveMonitor:
             if self._observer is not None:
                 self._observer.stop()
                 self._observer = None
+            for cancellation in self._capture_cancel.values():
+                cancellation.set()
             self._capture_pool.shutdown(wait=True, cancel_futures=True)
+            self._capture_cancel.clear()
             self._capture_pool = None
             self._capture_starts.clear()
             self._live_alerts.stop()
@@ -6422,7 +6829,9 @@ class LiveMonitor:
             self._last_expected_sleep = sleep_interval
             deadline = time.time() + sleep_interval
             while self._running and time.time() < deadline:
-                time.sleep(max(0.01, min(1, deadline - time.time())))
+                self._service_captures()
+                self._service_live_hint(deadline - time.time())
+                self._live_hint.wait(max(0.01, min(1, deadline - time.time())))
 
     @staticmethod
     def _wake_gap_threshold(interval: float, expected_sleep: float) -> float:
@@ -6611,6 +7020,7 @@ class AppConfig:
     record_all_rooms: bool = False
     hls_history_rooms: dict = field(default_factory=dict)
     event_observer_room: int = 0
+    event_hint_recheck: bool = True
     record_rooms: List[int] = field(default_factory=list)
     record_dir: str = DEFAULT_RECORD_DIR
     sc_trigger_clip: bool = True
@@ -6756,6 +7166,7 @@ def config_from_file(path: str) -> AppConfig:
     observer_room = str(raw.get("event_observer_room", ""))
     if observer_room in {str(rid) for rid in cfg.room_ids}:
         cfg.event_observer_room = int(observer_room)
+        cfg.event_hint_recheck = parse_bool_value(raw.get("event_hint_recheck", True), True)
     if "interval" in raw:
         cfg.interval = int(raw["interval"])
     for key, low, high in (("recovery_probe_seconds", 30, 120),
@@ -7247,6 +7658,7 @@ def main():
             round_resume_seconds=cfg.round_resume_seconds,
             hls_history_rooms=cfg.hls_history_rooms,
             event_observer_room=cfg.event_observer_room,
+            event_hint_recheck=cfg.event_hint_recheck,
             notify_on_start=cfg.notify_on_start,
             notify_title_change=cfg.notify_title_change,
             local_notify=cfg.local_notify,

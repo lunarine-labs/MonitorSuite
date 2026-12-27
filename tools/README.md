@@ -4,7 +4,7 @@
 
 当前 `restart-bili-after-idle.ps1` 用于特定空闲场景下的 B站服务维护。执行工具前先阅读参数、确认当前录制状态和目标任务；新增可能删除、覆盖或停止进程的工具时，应提供预览/干运行或明确的恢复方法。
 
-`login_bilibili_qr.py`：用B站App扫码授权，Cookie和刷新令牌一起存入共用DPAPI文件，动态YAML不再写Cookie明文。终端只输出状态和二维码图片路径，不打印凭据；验证登录有效且收到刷新令牌后才更新。旧配置以DPAPI加密保存在 `var/bili-login`；不自动重启业务进程。使用动态模块 `.runtime/Scripts/python.exe` 运行（其环境已有 requests、qrcode、Pillow）。正常续期由动态主循环处理，不另建计划任务。
+`login_bilibili_qr.py`：用B站App扫码授权，Cookie和刷新令牌一起存入共用DPAPI文件，动态YAML不再写Cookie明文。终端只输出状态和二维码图片路径，不打印凭据；验证登录有效且收到刷新令牌后才更新。旧配置以DPAPI加密保存在 `var/bili-login`；不自动重启业务进程。使用动态模块 `.runtime/Scripts/python.exe` 运行（其环境已有 requests、qrcode）。正常续期由动态主循环处理，不另建计划任务。
 
 ## 源码仓库的独立加密备份
 

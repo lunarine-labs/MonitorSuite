@@ -150,6 +150,7 @@ test("runs config, backup, repair and restart APIs against isolated files", asyn
   const processCalls = [];
   let repaired = false;
   let liveRestartGate = null;
+  let lateGuardCode = 0;
   const activeRecordingScopes = new Set();
   const processRunner = async (command, args) => {
     processCalls.push({ command, args: [...args] });
@@ -163,6 +164,9 @@ test("runs config, backup, repair and restart APIs against isolated files", asyn
           return { code: 3, stdout: "正在录制，普通暂停/重启已取消", stderr: "" };
         }
         return { code: 0, stdout: "当前没有活动录制", stderr: "" };
+      }
+      if (lateGuardCode && args.some((arg) => String(arg).endsWith("restart-monitor-service.ps1"))) {
+        return { code: lateGuardCode, stdout: "", stderr: "private path" };
       }
       if (args.includes("-FixServices")) repaired = true;
       if (
@@ -259,6 +263,14 @@ test("runs config, backup, repair and restart APIs against isolated files", asyn
     baseUrl = await runtime.start();
     await new Promise((resolve) => setTimeout(resolve, 20));
     await runtime.pollFast();
+    const ack = await post(baseUrl, "/api/notifications/remote-ack", { eventId: "relay-A", source: "app" });
+    assert.equal((await ack.json()).eventId, "relay-A");
+    assert.equal((await post(baseUrl, "/api/notifications/remote-ack", { eventId: "*" })).status, 400);
+    const through = new Date(Date.now() - 5000).toISOString();
+    const site = await post(baseUrl, "/api/notifications/acknowledge", { through });
+    assert.equal((await site.json()).occurredAt, through);
+    await post(baseUrl, "/api/notifications/acknowledge", { through: "2026-01-01T00:00:00.000Z" });
+    assert.equal(JSON.parse(await readFile(path.join(fixtureRoot, "notification-ack-request.json"), "utf8")).occurredAt, through);
     const deliveryResponse = await fetch(baseUrl + "/api/delivery");
     assert.equal(deliveryResponse.status, 200);
     const deliveryState = await deliveryResponse.json();
@@ -452,6 +464,17 @@ test("runs config, backup, repair and restart APIs against isolated files", asyn
     assert.ok(processCalls.some((call) => call.command === "powershell.exe" &&
       call.args.some((arg) => String(arg).endsWith("restart-monitor-service.ps1")) &&
       call.args.includes("douyin_live")));
+
+    for (const [code, expected] of [[73, /录制已开始/], [74, /无法确认录制空闲/]]) {
+      lateGuardCode = code;
+      const preview = await post(baseUrl, "/api/actions/preview", { serviceId: "bili_live", action: "restart" });
+      const reply = await post(baseUrl, "/api/actions/apply", { token: (await preview.json()).token });
+      assert.equal(reply.status, 400);
+      const { error } = await reply.json();
+      assert.match(error, expected);
+      assert.doesNotMatch(error, /private path/);
+    }
+    lateGuardCode = 0;
 
     const liveRestartCallsBeforeBlock = processCalls.filter(
       (call) => call.args.some((arg) => String(arg).endsWith("restart-monitor-service.ps1")) &&

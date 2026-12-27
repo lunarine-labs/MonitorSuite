@@ -117,7 +117,7 @@ def _hidden_subprocess_options() -> dict[str, Any]:
     return options
 
 
-def _powershell(script: str, *, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def _powershell(script: str, *, timeout: float = 90, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     script = '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ' + script
     return subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
@@ -125,7 +125,7 @@ def _powershell(script: str, *, env: dict[str, str] | None = None) -> subprocess
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=90,
+        timeout=timeout,
         env=env,
         **_hidden_subprocess_options(),
         check=False,
@@ -142,22 +142,94 @@ def _recording_guard(scope: str) -> tuple[bool, str]:
     return False, (result.stdout or result.stderr or "无法确认当前录制状态")[-500:].strip()
 
 
-def _task_states() -> dict[str, str]:
-    names = MAIN_TASKS + WATCHDOG_TASKS
+_task_read_lock = threading.Lock()
+
+
+def _com_task_rows(names):
+    # Dynamic dispatch needs no generated wrappers or user-site packages.
+    from comtypes import CoInitialize, CoUninitialize, COMError
+    from comtypes.client import CreateObject
+
+    def read():
+        scheduler = CreateObject("Schedule.Service", dynamic=True)
+        scheduler.Connect()
+        folder = scheduler.GetFolder("\\")
+        out = []
+        for name in names:
+            try:
+                state = int(folder.GetTask(name).State)
+            except COMError as error:
+                state = -1 if error.hresult == -2147024894 else 0
+            out.append(dict(name=name, state=state))
+        return out
+
+    CoInitialize()
+    try:
+        return read()
+    finally:
+        CoUninitialize()
+
+
+def _compat_task_rows(names):
+    # Older installations may not have the optional COM binding yet.
     quoted = ",".join("'" + name.replace("'", "''") + "'" for name in names)
+    # One Task Scheduler connection for all six names. Six separate CIM
+    # lookups have exceeded 90 seconds under memory pressure on Windows.
     script = (
-        f"$names=@({quoted}); $items=foreach($name in $names){{"
-        "$task=Get-ScheduledTask -TaskPath '\\' -TaskName $name -ErrorAction SilentlyContinue;"
-        "[pscustomobject]@{name=$name;state=if($task){[string]$task.State}else{'Missing'}}};"
+        "$ErrorActionPreference='Stop';"
+        "$scheduler=New-Object -ComObject Schedule.Service;$scheduler.Connect();"
+        "$root=$scheduler.GetFolder('\\');"
+        f"$names=@({quoted});$items=foreach($name in $names){{"
+        "try{$state=[int]$root.GetTask($name).State}"
+        "catch{$state=if($_.Exception.HResult -eq -2147024894){-1}else{0}};"
+        "[pscustomobject]@{name=$name;state=$state}};"
         "$items|ConvertTo-Json -Compress"
     )
-    result = _powershell(script)
-    if result.returncode != 0:
-        return {name: "Unknown" for name in names}
-    values = json.loads(result.stdout or "[]")
-    if isinstance(values, dict):
-        values = [values]
-    return {str(item["name"]): str(item["state"]) for item in values}
+    result = _powershell(script, timeout=12)
+    return json.loads(result.stdout) if result.returncode == 0 else []
+
+
+def _task_states(*, timeout=5.0) -> dict[str, str]:
+    names = MAIN_TASKS + WATCHDOG_TASKS
+    states = {name: "Unknown" for name in names}
+    labels = {-1: "Missing", 1: "Disabled", 2: "Queued", 3: "Ready", 4: "Running"}
+    values = None
+    if not _task_read_lock.acquire(timeout=min(1., timeout)):
+        return states
+
+    def collect():
+        nonlocal values
+        try:
+            try:
+                values = _com_task_rows(names)
+            except ImportError:
+                values = _compat_task_rows(names)
+        except Exception:
+            values = None
+        finally:
+            _task_read_lock.release()
+
+    # At most one native scheduler call may be outstanding. An unresponsive
+    # service must not starve ACKs, spawn unbounded threads or replay stale data.
+    worker = threading.Thread(target=collect, daemon=True, name="scheduler-status")
+    try:
+        worker.start()
+    except RuntimeError:
+        _task_read_lock.release()
+        return states
+    worker.join(timeout)
+    if worker.is_alive() or not isinstance(values, list):
+        return states
+    seen = set()
+    for item in values:
+        if not isinstance(item, dict):
+            continue
+        name, state = item.get("name"), item.get("state")
+        if not isinstance(name, str) or name not in states:
+            continue
+        states[name] = labels.get(state, "Unknown") if name not in seen and type(state) is int else "Unknown"
+        seen.add(name)
+    return states
 
 
 def _control_mode(tasks: dict[str, str]) -> str:
@@ -318,7 +390,10 @@ def _heartbeat() -> None:
             _control_busy.release()
     running = sum(state == "Running" for state in tasks.values())
     health = _monitor_health(tasks)
-    if tasks and all(state == "Disabled" for state in tasks.values()):
+    unknown = sum(state == "Unknown" for state in tasks.values())
+    if unknown:
+        summary = f"{running} 个监控任务确认运行，{unknown} 个状态暂未取得"
+    elif tasks and all(state == "Disabled" for state in tasks.values()):
         summary = "监控已暂停"
     else:
         stale = [value["label"] for value in health.values()
@@ -359,8 +434,14 @@ def _run_action(action: str) -> tuple[bool, str]:
     if action in RESTART_TASKS:
         service_id = {'restart_bili_dynamic': 'bili_dynamic', 'restart_bili_live': 'bili_live',
                       'restart_douyin': 'douyin_live'}[action]
-        escaped = str(RESTART_SCRIPT).replace("'", "''")
-        result = _powershell(f"& '{escaped}' -ServiceId '{service_id}'; if (-not $?) {{ exit 1 }}")
+        result = _powershell(
+            '& $env:MONITORSUITE_CONTROL_SCRIPT -ServiceId $env:MONITORSUITE_CONTROL_ARGUMENT; '
+            'if (-not $?) { exit $LASTEXITCODE }',
+            env={**os.environ, "MONITORSUITE_CONTROL_SCRIPT": str(RESTART_SCRIPT),
+                 "MONITORSUITE_CONTROL_ARGUMENT": service_id},
+        )
+        if result.returncode in (73, 74):
+            return False, ('录制已开始，已取消重启' if result.returncode == 73 else '无法确认录制空闲，已取消重启')
         if result.returncode == 0:
             try:
                 verified = json.loads(result.stdout.strip())
@@ -369,9 +450,8 @@ def _run_action(action: str) -> tuple[bool, str]:
             except (ValueError, TypeError, AttributeError):
                 pass
             return False, '重启命令已结束，但未取得新进程与心跳确认'
-    else:
-        return False, "不支持的远程操作"
-    return False, (result.stderr or result.stdout or "执行失败")[-500:]
+        return False, "重启失败，请检查本机任务和监控日志"
+    return False, "不支持的远程操作"
 
 
 def _save_result(path, result):
@@ -488,30 +568,37 @@ def _write_state(ok: bool, error: str = "") -> None:
     temporary.replace(STATE_FILE)
 
 
+def _run_due(due: dict[str, float], errors: dict[str, str]) -> None:
+    # A failed or slow heartbeat must not skip the command and notification polls.
+    for name, seconds, action in (("heartbeat", HEARTBEAT_SECONDS, _heartbeat),
+                                  ("commands", COMMAND_POLL_SECONDS, _poll_commands),
+                                  ("notifications", NOTIFICATION_SYNC_SECONDS, _sync_notification_actions)):
+        now = time.monotonic()
+        if now < due.get(name, 0):
+            continue
+        due[name] = now + seconds
+        try:
+            action()
+        except Exception as exc:
+            errors[name] = f"{name}: {type(exc).__name__}"
+        else:
+            errors.pop(name, None)
+
+
 def main() -> None:
     start_relay_worker()
     threading.Thread(target=_local_control_loop, name="local-monitor-control", daemon=True).start()
     if not relay_enabled():
         while True:
             time.sleep(LOOP_SECONDS)
-    next_heartbeat = 0.0
-    next_command_poll = 0.0
-    next_notification_sync = 0.0
+    due: dict[str, float] = {}
+    errors: dict[str, str] = {}
     while True:
+        _run_due(due, errors)
         try:
-            now = time.monotonic()
-            if now >= next_heartbeat:
-                _heartbeat()
-                next_heartbeat = now + HEARTBEAT_SECONDS
-            if now >= next_command_poll:
-                _poll_commands()
-                next_command_poll = now + COMMAND_POLL_SECONDS
-            if now >= next_notification_sync:
-                _sync_notification_actions()
-                next_notification_sync = now + NOTIFICATION_SYNC_SECONDS
-            _write_state(True)
-        except Exception as error:
-            _write_state(False, str(error))
+            _write_state(not errors, " | ".join(errors.values()))
+        except OSError:
+            pass  # Disks may be full. Keep polling and retry the state file next cycle.
         time.sleep(LOOP_SECONDS)
 
 

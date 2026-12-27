@@ -7,6 +7,7 @@
 Check-Status.cmd
 Install-MonitorSuite.cmd
 LICENSE
+LICENSE-MIT.txt
 Login-Bilibili.cmd
 NOTICE.md
 README.en.md
@@ -54,6 +55,7 @@ apps/bili-live/secure_store.py
 apps/bili-live/start_silent.bat
 apps/bili-live/test_bili_live_monitor.py
 apps/bili-live/test_hls_pilot.py
+apps/bili-live/test_http_capture_smoke.py
 apps/bili-live/test_live_monitor_watchdog.py
 apps/bili-live/update_bili_cookie（更新B站Cookie）.bat
 apps/bili-live/update_bili_cookie（更新B站Cookie）.py
@@ -120,6 +122,7 @@ apps/douyin-recorder/test_recording_lifecycle.py
 apps/douyin-recorder/test_recording_media_smoke.py
 apps/douyin-recorder/test_recording_packager.py
 apps/douyin-recorder/test_recording_runtime.py
+apps/douyin-recorder/test_room_probes.py
 apps/douyin-recorder/test_segment_pipeline.py
 apps/douyin-recorder/tests/test_config_snapshot.py
 apps/douyin-recorder/tests/test_startup_hidden.py
@@ -163,6 +166,7 @@ dashboard/app/not-found.tsx
 dashboard/app/page.tsx
 dashboard/app/robin-pet.tsx
 dashboard/app/room-sound.tsx
+dashboard/app/signal-sync.ts
 dashboard/app/state-fallback.mjs
 dashboard/app/v2/page.tsx
 dashboard/app/welcome-gate.module.css
@@ -240,6 +244,7 @@ dashboard/tests/rendered-html.test.mjs
 dashboard/tests/room-sound.test.mjs
 dashboard/tests/runtime-api.test.mjs
 dashboard/tests/state-fallback.test.mjs
+dashboard/tests/target-warnings.test.ps1
 dashboard/tsconfig.json
 dashboard/vite.config.ts
 dashboard/worker/index.ts
@@ -284,8 +289,10 @@ shared/README.md
 shared/__init__.py
 shared/bili_auth.py
 shared/check-recording-idle.ps1
+shared/community-tasks.ps1
 shared/live_alert_queue.py
 shared/live_capture.py
+shared/media_runtime.py
 shared/media_validation.py
 shared/recording_cover.py
 shared/recording_packager.py
@@ -295,6 +302,7 @@ shared/robin_relay.py
 shared/robin_relay_outbox.py
 shared/test_bili_auth.py
 shared/test_live_capture.py
+shared/test_media_runtime.py
 shared/test_recording_guard.py
 shared/test_robin_control_agent.py
 shared/test_robin_http.py
@@ -306,11 +314,14 @@ tools/backup_monitor_suite.py
 tools/live_timing_report.py
 tools/login_bilibili_qr.py
 tools/restart-bili-after-idle.ps1
+tools/run_offline_tests.py
 tools/test_backup_monitor_suite.py
+tools/test_run_offline_tests.py
 windows/MonitorSuite.ps1
 windows/Run-Task.ps1
 windows/build_release.py
 windows/community-source.txt
 windows/release_policy.py
+windows/test-community-tasks.ps1
 windows/test_release_policy.py
 windows/windows-release.txt

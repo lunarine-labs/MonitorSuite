@@ -63,6 +63,25 @@ class TestWatchdogTermination(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["timeout"], 15)
         fallback.assert_not_called()
 
+    def test_process_identity_requires_entry_point_and_own_runtime(self):
+        script = str(wd.MAIN_SCRIPT)
+        self.assertTrue(wd._is_monitor_command(["python", "-B", script, "--config", "config.json"]))
+        for args in (["python", "-c", script], ["python", script + ".old"],
+                     ["python", "other.py", script], ["python", wd.MAIN_SCRIPT.name], []):
+            self.assertFalse(wd._is_monitor_command(args))
+        proc = mock.Mock()
+        proc.cmdline.return_value = ["python", script]
+        proc.exe.return_value = str(wd.SCRIPT_DIR / "bin" / "python.exe")
+        parent = proc.parent.return_value
+        parent.exe.return_value = str(wd.PYTHONW.with_name("python.exe"))
+        parent.cmdline.return_value = ["python", script]
+        with mock.patch.object(wd.psutil, "Process", return_value=proc), mock.patch.object(wd.os, "name", "nt"):
+            self.assertTrue(wd._pid_matches_main(123))
+            parent.cmdline.return_value = ["python", "unrelated.py", script]
+            self.assertFalse(wd._pid_matches_main(123))
+            proc.parent.return_value = None
+            self.assertFalse(wd._pid_matches_main(123))
+
     def test_windows_kill_targets_verified_process_tree(self):
         with tempfile.TemporaryDirectory() as td:
             heartbeat = Path(td) / "heartbeat.json"
@@ -88,6 +107,20 @@ class TestWatchdogTermination(unittest.TestCase):
 
 
 class TestWatchdogSleepHandling(unittest.TestCase):
+    def test_recovered_heartbeat_retires_only_the_stale_fault_before_retry(self):
+        with tempfile.TemporaryDirectory() as folder, (
+            mock.patch.object(wd, "STATE_FILE", Path(folder) / "state.json")
+        ), mock.patch.object(wd, "is_main_running", return_value=True), \
+                mock.patch.object(wd, "heartbeat_age", return_value=3), \
+                mock.patch.object(wd, "send_feishu", return_value=True) as send:
+            state = wd.load_state()
+            state["pending_alerts"] = [{"key": key, "text": key} for key in
+                                       ("recovery_failed", "writer_protected", "recovered_1")]
+            wd.save_state(state)
+            self.assertFalse(wd.check_once(respect_grace=False))
+            send.assert_called_once_with("recovered_1")
+            self.assertFalse(wd.load_state()["pending_alerts"])
+
     def test_watchdog_bootstrap_has_its_own_count_without_recovery_alert(self):
         with (mock.patch.object(wd, 'is_main_running', side_effect=[False, True, True]),
               mock.patch.object(wd, 'heartbeat_age', return_value=-1),
@@ -126,6 +159,19 @@ class TestWatchdogSleepHandling(unittest.TestCase):
             self.assertTrue(wd.check_once(
                 do_restart=False, stale=300, respect_grace=False
             ))
+
+    def test_stale_but_growing_writer_is_protected_and_recovery_is_rechecked(self):
+        with (mock.patch.object(wd, "is_main_running", return_value=True),
+              mock.patch.object(wd, "heartbeat_age", side_effect=[999, 999, 999, 0]),
+              mock.patch.object(wd, "crash_circuit_remaining", return_value=0),
+              mock.patch.object(wd, "writer_progress", return_value=True),
+              mock.patch.object(wd, "load_state", return_value={}),
+              mock.patch.object(wd, "queue_alert") as alert,
+              mock.patch.object(wd, "kill_main") as kill):
+            self.assertTrue(wd.check_once(respect_grace=False))
+            self.assertFalse(wd.check_once(respect_grace=False))
+            alert.assert_called_once()
+            kill.assert_not_called()
 
     def test_crash_circuit_prevents_watchdog_restart(self):
         wd._main_seen_at = None

@@ -2,6 +2,7 @@ import { RequestError } from "./http-request.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {
   mkdir,
+  open,
   readFile,
   readdir,
   rename,
@@ -648,7 +649,7 @@ export class ConfigManager {
       beforeHash: preview.beforeHash,
       afterHash: preview.afterHash,
     });
-    await this.atomicWrite(preview.sourcePath, preview.afterContent);
+    await this.atomicWrite(preview.sourcePath, preview.afterContent, preview.beforeHash);
     return {
       ok: true,
       serviceId: preview.serviceId,
@@ -659,7 +660,7 @@ export class ConfigManager {
     };
   }
 
-  async atomicWrite(targetPath, content) {
+  async atomicWrite(targetPath, content, expectedHash) {
     const directory = path.dirname(targetPath);
     const temporary = path.join(directory, `.${path.basename(targetPath)}.${randomUUID()}.tmp`);
     let mode;
@@ -668,8 +669,16 @@ export class ConfigManager {
     } catch {
       mode = undefined;
     }
-    await writeFile(temporary, content, { encoding: "utf8", mode });
+    const handle = await open(temporary, "wx", mode);
     try {
+      try {
+        await handle.writeFile(content, "utf8");
+      } finally {
+        await handle.close();
+      }
+      if (expectedHash && sha256(await readFile(targetPath, "utf8")) !== expectedHash) {
+        throw new RequestError("配置在备份期间已被其他程序修改，请刷新后重新操作");
+      }
       // rename() replaces a regular file on Windows and keeps readers from
       // observing a partially-written JSON/YAML/INI document.
       await rename(temporary, targetPath);

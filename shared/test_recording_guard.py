@@ -49,10 +49,39 @@ class RecordingGuardTests(unittest.TestCase):
     def test_idle_state_allows_normal_control(self) -> None:
         code, state = self.run_guard(
             {"recording_count": 0, "room_states": {}},
-            {"room_states": {"123456": {"active": False}}},
+            {"pid": 100, "rooms": [111], "room_states": {"111": {
+                "status": "ROUND", "active": False, "checked_at_ts": time.time()}}},
         )
         self.assertEqual(code, 0)
         self.assertFalse(state["active"])
+
+    def test_empty_install_is_distinct_from_lost_targets(self):
+        empty = {"pid": 100, "rooms": [], "status": "NOT_CONFIGURED", "room_states": {}}
+        self.assertEqual(self.run_guard(None, empty, "bili_live")[0], 0)
+        for change in ({"rooms": None}, {"rooms": [123]}, {"status": "ERROR"}, {"packaging": True}):
+            self.assertEqual(self.run_guard(None, dict(empty, **change), "bili_live")[0], 4)
+
+    def test_unknown_incomplete_or_old_room_snapshots_block_restart(self):
+        idle = {"status": "NOT_LIVE", "active": False, "checked_at_ts": time.time()}
+        base = {"pid": 90, "rooms": [111], "room_states": {"111": idle}}
+        for change in ({"pid": 0}, {"rooms": [111, 222]}, {"room_states": {}},
+                       {"packaging": True},
+                       {"room_states": {"111": dict(idle, checked_at_ts=1)}},
+                       {"room_states": {"111": dict(idle, status="NETWORK_DOWN")}}):
+            with self.subTest(change=change):
+                code, result = self.run_guard(None, dict(base, **change), "bili_live")
+                self.assertEqual(code, 4)
+                self.assertTrue(result["unknown"])
+
+    def test_douyin_processing_and_pending_probe_are_not_idle(self):
+        idle = {"recording_count": 0, "room_states": {}, "monitoring_count": 1,
+                "last_cycle_ts": time.time(), "room_probes": {"one": {
+                    "stale": False, "last_success_ts": time.time(), "last_media_ts": 0}}}
+        self.assertEqual(self.run_guard(idle, None, 'douyin_live')[0], 0)
+        for changes in ({"processing_jobs": 1}, {"capture_jobs": 1}, {"room_probes": {}}):
+            self.assertEqual(self.run_guard(dict(idle, **changes), None, 'douyin_live')[0], 4)
+        live = dict(idle, room_states={'one': {'active': True, 'recording': False}})
+        self.assertEqual(self.run_guard(live, None, 'douyin_live')[0], 3)
 
     def test_douyin_recording_blocks_normal_control(self) -> None:
         code, state = self.run_guard(

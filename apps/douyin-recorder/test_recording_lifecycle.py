@@ -191,7 +191,41 @@ class LifecycleTests(unittest.TestCase):
             self.assertTrue(source.exists())
             job['retain_source'] = False
             cleanup(job)
-            self.assertFalse(source.exists())
+            self.assertTrue(source.exists())  # No durable package receipt, never remove it.
+
+    def test_cleanup_needs_the_same_sources_and_the_same_verified_output(self):
+        for change in ('none', 'replaced_source', 'new_source', 'missing_output', 'replaced_output', 'missing_before_save'):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                source = root / 'record_000.ts'
+                source.write_bytes(b'first')
+                extra = root / 'record_001.ts'
+                media = root / 'record_本段已打包_尾部恢复_最多裁去5秒.mp4'
+                store = RecordingSessions(root / 'jobs')
+                key = store.begin(str(root / 'record_%03d.ts'), 'TS',
+                                  package_requested=True, delete_origin=True)
+                store.finish(key)
+                def finalize(job):
+                    if change != 'missing_before_save':
+                        media.write_bytes(b'verified')
+                    return str(media)
+                cleanup = main_function('cleanup_recording_job', {})
+                def after_save(job):
+                    self.assertTrue(RecordingSessions(root / 'jobs').jobs[key]['tail_recovered'])
+                    if change == 'new_source':
+                        extra.write_bytes(b'new')
+                    elif change == 'replaced_source':
+                        source.write_bytes(b'replaced after acceptance')
+                    elif change == 'missing_output':
+                        media.unlink()
+                    elif change == 'replaced_output':
+                        media.write_bytes(b'other')
+                    cleanup(job)
+                store.run_pending(finalize, cleanup=after_save)
+                self.assertEqual(source.exists(), change != 'none')
+                self.assertEqual(extra.exists(), change == 'new_source')
+                self.assertEqual(store.jobs[key]['status'],
+                                 'pending' if change == 'missing_before_save' else 'completed')
 
     def test_capture_error_detector_reads_only_transport_failure(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -410,7 +444,7 @@ class FinalizationAlertTests(unittest.TestCase):
 
     def test_notification_uses_outbox_and_does_not_expose_error_urls(self):
         outbox = mock.Mock()
-        notify = main_function('notify_finalization_failure', {'feishu_outbox': outbox, 'Path': Path})
+        notify = main_function('notify_finalization_failure', {'feishu_outbox': outbox, 'Path': Path, 'output_files': lambda _: []})
         notify({'anchor_name': '测试主播', 'id': 'a' * 32, 'attempts': 6,
                 'output_pattern': 'video.ts', 'last_error': 'https://secret.example/token'})
         self.assertEqual(outbox.enqueue.call_args.kwargs['event_type'], 'recording_error')
@@ -418,6 +452,7 @@ class FinalizationAlertTests(unittest.TestCase):
         self.assertIn('测试主播', title)
         self.assertIn('retry_recording.py', content)
         self.assertNotIn('secret.example', content)
+        self.assertIn('未找到非空源文件', content)
 
 
 if __name__ == '__main__':

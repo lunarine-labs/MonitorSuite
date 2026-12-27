@@ -47,6 +47,24 @@ class HistoryPilotTests(unittest.TestCase):
             worker.start()
             url = f'http://127.0.0.1:{server.server_port}'
             try:
+                recorder = monitor.FullRecorder(enabled=False, record_dir=str(root / 'plain'))
+                recorder._enabled = True
+                recorder._enqueue_package = lambda _: None
+                try:
+                    self.assertFalse(recorder.start(123, url + '/gone.m3u8'))
+                    self.assertNotIn(123, recorder._recs)
+                    part = recorder._sessions[123]['segments'][0]
+                    self.assertTrue(part['ended_at'])
+                    self.assertEqual(part['integrity']['byte_size'], 0)
+                    self.assertEqual(part['ffmpeg_error_kind'], 'http_404')
+                    self.assertTrue(recorder.start(123, url + '/source.flv'))
+                    self.assertIn(123, recorder._recs)
+                    recorder._recs[123]['proc'].wait(timeout=8)
+                    self.assertFalse(recorder.is_healthy(123))
+                    self.assertNotIn(123, recorder._recs)
+                    self.assertGreater(recorder._sessions[123]['segments'][1]['media_us'], 0)
+                finally:
+                    recorder.stop(123)
                 for endpoint, limit in (('/gone.m3u8', 8), ('/stall.m3u8', 22)):
                     with self.subTest(endpoint=endpoint):
                         recorder = monitor.FullRecorder(enabled=False, record_dir=str(root / endpoint[1:-5]))

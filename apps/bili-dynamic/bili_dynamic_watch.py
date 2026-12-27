@@ -1029,14 +1029,19 @@ class Notifier:
     def __init__(self, cfg):
         self.cfg = cfg
         self.throttle = float((cfg.get("push") or {}).get("throttle_seconds", 1))
+        self._next_send = 0.0
 
     def send(self, title, body_lines, link=None, template="blue", skip_robin=False):
         """统一接口：发送一条消息。body_lines 为 [str, ...]。"""
         payload = self.build_payload(title, body_lines, link, template=template)
         if skip_robin:
             payload["_skip_robin"] = True
+        # Return immediately so the outbox can commit the receipt before any throttling.
+        remaining = self._next_send - time.monotonic()
+        if self.throttle > 0 and remaining > 0:
+            time.sleep(remaining)
         self.send_payload(payload)
-        time.sleep(self.throttle)
+        self._next_send = time.monotonic() + max(0, self.throttle)
         return True
 
     def build_payload(self, title, body_lines, link):

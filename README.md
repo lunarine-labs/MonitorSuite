@@ -4,9 +4,11 @@
 
 MonitorSuite 是一套在自己电脑上运行的主播动态和直播监控中心。它把 B站动态、B站直播、抖音直播录制、通知和活动历史放在一个页面里，也保留了 Twitch、年度回顾、Hub 订阅、Robin 和 Edge 联动模块。
 
-当前 Windows 预发行版为 `v1.0.0-beta.5`，更新了面板和 Robin 依赖，并修复抖音录制结束后自定义脚本超时仍可能留下子进程的问题。
+当前 Windows 预发行版为 `v1.0.0-beta.6`。B站直播开始录制后会检查实际写入，抖音能单独显示异常房间。录制中、封装中或状态不明时，普通重启会被拦下。
 
-[下载 Windows 版（ZIP）](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.5/MonitorSuite-Windows-v1.0.0-beta.5.zip) · [SHA-256 校验文件](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.5/SHA256SUMS.txt) · [发行说明与验收范围](https://github.com/lunarine-labs/MonitorSuite/releases/tag/v1.0.0-beta.5)
+本版项目自有内容采用 [MITNC-1.0（No Claude）](LICENSE)。旧版和第三方许可见 [许可证与第三方声明](NOTICE.md)。
+
+[下载 Windows 版（ZIP）](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.6/MonitorSuite-Windows-v1.0.0-beta.6.zip) · [SHA-256 校验文件](https://github.com/lunarine-labs/MonitorSuite/releases/download/v1.0.0-beta.6/SHA256SUMS.txt) · [发行说明与验收范围](https://github.com/lunarine-labs/MonitorSuite/releases/tag/v1.0.0-beta.6)
 
 ## 界面截图
 
@@ -44,4 +46,4 @@ MonitorSuite 是一套在自己电脑上运行的主播动态和直播监控中�
 - **手机联动和通知**见 [Robin Relay](https://github.com/lunarine-labs/MonitorSuite/tree/main/services/robin-relay) 和 [可选服务](docs/optional-services.md)。本地 Robin 交互可直接使用，报送事件、远程控制和手机提醒需要用户自己的 Relay。
 - **Edge 直播间联动**见 [扩展配置](extensions/edge-live-guard/README.md)。
 
-当前版本说明见 [Beta 5 发行说明](RELEASE.md)。项目由 Lunarine Labs 维护。源码维护和打包见 [发行维护](docs/releasing.md)。许可证和素材说明见 [第三方声明](NOTICE.md)。
+当前版本说明见 [Beta 6 发行说明](RELEASE.md)。项目由 Lunarine Labs 维护。源码维护和打包见 [发行维护](docs/releasing.md)。许可证和素材说明见 [第三方声明](NOTICE.md)。

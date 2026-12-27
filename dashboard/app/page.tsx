@@ -1,6 +1,7 @@
 "use client";
 import { apiUrl, requestJson } from "./monitor-api";
-import { subscribeMonitorEvents } from "./monitor-events";
+import { subscribeMonitorEvents, enqueueNotice, matchesAck, reconcileSignals, storageEstimate, type NotificationAck, type SignalIdentity } from "./monitor-events";
+import { signalNotice, useSignalSync } from "./signal-sync";
 
 import { historyDays, liveSessionIdentity, useLiveHistory } from "./live-history";
 import {
@@ -21,7 +22,7 @@ import { monitorImageUrl } from "./monitor-image-url";
 import { RobinPet, RobinPetToggle, type RobinMovieEgg } from "./robin-pet";
 import { buildAnnualThankYou } from "./annual-thank-you";
 import { WelcomeGate } from "./welcome-gate";
-import { DEFAULT_NOTIFICATION_SOUND, RoomSoundSettings, roomSoundKey, readRoomSound, useRoomNoticeAudio } from "./room-sound";
+import { DEFAULT_NOTIFICATION_SOUND, RoomSoundStatus, RoomSoundSettings, roomSoundKey, readRoomSound, useRoomNoticeAudio } from "./room-sound";
 const AnnualRewind = lazy(() => import("./annual-rewind").then(m => ({ default: m.AnnualRewind })));
 const AnnualCrt = lazy(() => import("./annual-crt").then(m => ({ default: m.AnnualCrt })));
 const AnnualRpg = lazy(() => import("./annual-rpg").then(m => ({ default: m.AnnualRpg })));
@@ -123,6 +124,8 @@ type TimelineEventType = "dynamic" | "live_start" | "live_end" | "warning" | "re
 
 type TimelineEvent = {
   id: string;
+  relayEventId?: string;
+  receivedAt?: string;
   type: TimelineEventType;
   sourceId: string;
   sourceName: string;
@@ -148,7 +151,7 @@ type TimelineEvent = {
 
 
 
-type Notice = {
+type Notice = SignalIdentity & {
   soundKey?: string;
   tone: "ok" | "live" | "error";
   text: string;
@@ -276,7 +279,7 @@ function metricLabel(service: ServiceState) {
   }
   if (service.id === "bili_live") {
     return "房间 " + String(service.metrics.targets ?? 0) +
-      " · " + String(service.metrics.source_status ?? "UNKNOWN");
+      " · " + String(service.metrics.source_status ?? "UNKNOWN") + storageEstimate(service.metrics.recording_disk);
   }
   if (service.id === "twitch_live") {
     return "频道 " + String(service.metrics.targets ?? 0) +
@@ -348,7 +351,7 @@ type RecordingSnapshot = {
   enabled: boolean | null;
   rooms: Array<{ name: string; live: boolean; recording: boolean | null; unavailable: boolean }>;
   sessions: Array<{ id: string; name: string; title: string; status: string; packageStatus: string;
-    error: string; startedAt: string; endedAt: string | null; bytes: number; files: string[]; lastWrite: number | null }>;
+    outputMissing?: boolean; error: string; startedAt: string; endedAt: string | null; bytes: number; files: string[]; lastWrite: number | null }>;
 };
 
 function RecordingDetails({ serviceId }: { serviceId: string }) {
@@ -395,12 +398,12 @@ function RecordingDetails({ serviceId }: { serviceId: string }) {
       {!data.rooms.some(room => room.live) && <p className="service-detail quiet">当前没有正在直播的房间。</p>}
       {!data.sessions.length && <p className="service-detail quiet">暂无录制会话。</p>}
       {data.sessions.map(row => <article className="recording-session" key={row.id}>
-        <div><strong>{row.name}</strong><span>{row.packageStatus === "completed" ? "已完成打包" : labels[row.packageStatus || row.status] || "状态待核对"}</span></div>
+        <div><strong>{row.name}</strong><span>{row.outputMissing ? "成品原位置未找到" : row.packageStatus === "completed" ? "已完成打包" : labels[row.packageStatus || row.status] || "状态待核对"}</span></div>
         <p>{row.title || "未提供直播标题"}</p>
         <small>起录于 {formatClock(row.startedAt)} · {(row.bytes / 1024 / 1024).toFixed(1)} MB</small>
         {row.status === "recording" && <small>{growing[row.id] ? "文件持续增长" : "等待下一次文件增长确认"} · 已经过 {formatAge((sampledAt - Date.parse(row.startedAt)) / 1000)}</small>}
         {row.error && <p className="recording-error">{row.error}</p>}
-        {row.files.length ? <details><summary>查看文件位置（{row.files.length}）</summary>{row.files.map(file => <p className="recording-path" key={file}>{file}</p>)}</details>
+        {row.files.length ? <details><summary>{row.outputMissing ? "查看仍在原位置的源文件" : "查看文件位置"}（{row.files.length}）</summary>{row.files.map(file => <p className="recording-path" key={file}>{file}</p>)}</details>
           : <small>原位置未找到文件，可能已移动或尚未写入。</small>}
       </article>)}
     </>}
@@ -552,11 +555,7 @@ export default function Home() {
     action?: () => void,
     meta?: Pick<Notice, "kind" | "decoration" | "soundKey">,
   ) => {
-    const nextNotice = { tone, text, action, ...meta };
-    // Notices only clear on click (deliberate: the looping chime is the wake-up
-    // signal). Cap the backlog so an unattended overnight session shows the five
-    // most recent events instead of dozens.
-    noticeQueueRef.current = [...noticeQueueRef.current, nextNotice].slice(-5);
+    noticeQueueRef.current = enqueueNotice<Notice>(noticeQueueRef.current, { tone, text, action, ...meta });
     setNotices(noticeQueueRef.current);
     void syncNoticeSound();
   }, [syncNoticeSound]);
@@ -653,28 +652,33 @@ export default function Home() {
     audio.currentTime = 0;
   }, [syncNoticeSound]);
 
-  const clearSignalNotices = useCallback(() => {
-    noticeQueueRef.current = noticeQueueRef.current.filter((notice) => notice.kind !== "signal");
-    setNotices(noticeQueueRef.current);
+  const clearSignalNotices = useCallback((ack: NotificationAck) => {
+    const next = noticeQueueRef.current.filter(item => !matchesAck(item, ack));
+    if (next.length === noticeQueueRef.current.length) return;
+    noticeQueueRef.current = next;
+    setNotices(next);
     void syncNoticeSound();
-    if (noticeQueueRef.current.length > 0) return;
-    const audio = notificationAudioRef.current;
-    if (!audio) return;
-    audio.pause();
-    audio.currentTime = 0;
   }, [syncNoticeSound]);
+
+  const { acknowledge, suppressed, failed: ackFailed } = useSignalSync(clearSignalNotices);
+  const receiveSignals = useCallback((rows: TimelineEvent[], snapshot = false) => {
+    const queue = reconcileSignals<Notice, TimelineEvent>(noticeQueueRef.current, rows,
+      snapshot, signalNotice, suppressed);
+    noticeQueueRef.current = queue;
+    setNotices(queue);
+    void syncNoticeSound();
+  }, [suppressed, syncNoticeSound]);
 
   const handleNoticeClick = useCallback(() => {
     const notice = notices[0];
     const action = notice?.action;
     if (notice?.kind === "signal") {
-      clearSignalNotices();
-      void requestJson("/api/notifications/acknowledge", { method: "POST", body: "{}" }).catch(() => {});
+      acknowledge();
     } else {
       dismissNotice();
     }
     action?.();
-  }, [clearSignalNotices, dismissNotice, notices]);
+  }, [acknowledge, dismissNotice, notices]);
 
   const acknowledgeAnnualReport = useCallback(async (year: number) => {
     await requestJson(`/api/annual-reports/${year}/acknowledge`, { method: "POST", body: "{}" });
@@ -734,16 +738,9 @@ export default function Home() {
       control: (control) => setState((current) => ({ ...current, control })),
       timeline: (next) => {
         setTimelineEvents((current) => [next, ...current.filter((item) => item.id !== next.id)]);
-        showNotice(
-          next.type === "warning" ? "error" : next.type === "live_start" ? "live" : "ok",
-          next.type === "warning"
-            ? `${next.sourceName}：${next.detail || "监控状态异常"}`
-            : next.title,
-          undefined,
-          { kind: "signal", soundKey: next.type === "live_start" || next.type === "live_end"
-            ? roomSoundKey(next.sourceId, next.url || "") : undefined },
-        );
+        receiveSignals([next]);
       },
+      snapshot: rows => receiveSignals(rows, true),
       timelineUpdate: (next) =>
         setTimelineEvents((current) => current.map((item) => item.id === next.id ? next : item)),
       acknowledge: clearSignalNotices,
@@ -755,7 +752,7 @@ export default function Home() {
       window.clearTimeout(initialLoad);
       disconnect();
     };
-  }, [acknowledgeAnnualReport, clearSignalNotices, loadAnnualReports, loadBackups, loadConfig, loadDiagnostics, loadState, loadTimeline, showNotice]);
+  }, [acknowledgeAnnualReport, clearSignalNotices, receiveSignals, loadAnnualReports, loadBackups, loadConfig, loadDiagnostics, loadState, loadTimeline, showNotice]);
 
   useEffect(() => {
     const migrationKey = "monitorsuite.live-activity.server-imported.v2";
@@ -1834,6 +1831,8 @@ export default function Home() {
         />
       )}
       <audio ref={notificationAudioRef} src={DEFAULT_NOTIFICATION_SOUND} loop preload="none" />
+      {!ackFailed && <RoomSoundStatus />}
+      {ackFailed && <div className="ack-sync-status" role="status">已停止响铃，确认还没同步，正在重试</div>}
       {featureAccess.petEnabled && featureAccess.assetBase && (
         <RobinPet
           visible={petVisible}
