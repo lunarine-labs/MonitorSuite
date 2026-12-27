@@ -23,10 +23,12 @@ class PairTests(unittest.TestCase):
                 return SimpleNamespace(stdout=text.encode())
             with patch('shutil.which', return_value=str(other/'ffmpeg')):
                 chosen = configure_media_tools(local, run=run)
-            self.assertEqual(Path(chosen['ffmpeg']).parent, other)
-            self.assertEqual(Path(chosen['ffprobe']).parent, other)
+            # Windows TEMP can use an 8.3 alias while the probe returns resolved paths.
+            for name in ('ffmpeg', 'ffprobe'):
+                expected = other / (name + ('.exe' if os.name == 'nt' else ''))
+                self.assertTrue(Path(chosen[name]).samefile(expected))
             self.assertEqual(chosen['version'], '8.1')
-            self.assertEqual(os.environ['PATH'].split(os.pathsep)[0], str(other))
+            self.assertTrue(Path(os.environ['PATH'].split(os.pathsep)[0]).samefile(other))
 
     def test_timeout_retries_outside_heartbeat_and_waits_for_idle_to_switch(self):
         import subprocess
