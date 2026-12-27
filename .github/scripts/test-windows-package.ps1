@@ -72,8 +72,8 @@ function Test-Community([string]$Archive, [string]$Name, [string]$Previous) {
         if ($Previous -and (Get-FileHash -LiteralPath (Join-Path $root $live)).Hash -ne $expected) {
             throw 'Existing Bilibili configuration was overwritten.'
         }
-        if ($Previous) {
-            # Only run on the empty upgraded installation on this disposable runner.
+        if ($Archive -eq $package) {
+            # Run on both empty installs of this build, never on the previous release.
             Push-Location -LiteralPath $root
             try {
                 & $python -c 'from shared.robin_control_agent import _task_states; states = _task_states(); assert len(states) == 6 and set(states.values()) == {"Running"}, states'
@@ -89,6 +89,14 @@ function Test-Community([string]$Archive, [string]$Name, [string]$Previous) {
                 if (!$child.WaitForExit(150000)) { throw 'Idle restart timed out.' }
                 if ($child.ExitCode -ne 0) {
                     Get-Content -LiteralPath (Join-Path $work 'restart-error.txt')
+                    foreach ($task in @(Get-CommunityTasks | Where-Object TaskName -like 'BiliLive*')) {
+                        $info = Get-ScheduledTaskInfo -InputObject $task
+                        Write-Host "$($task.TaskName) state=$($task.State), last result=$($info.LastTaskResult)"
+                    }
+                    $healthAfter = Get-Content -LiteralPath $signals[2] -Raw | ConvertFrom-Json
+                    Write-Host "Updated PID=$($healthAfter.pid -ne $before.pid), newer heartbeat=$($healthAfter.last_check_ts -gt $before.last_check_ts)"
+                    Get-ChildItem -LiteralPath (Join-Path $root 'var\windows') -Filter '*monitor*.log' |
+                        Select-Object Name, Length, LastWriteTimeUtc | Format-Table
                     throw 'Idle restart failed.'
                 }
                 $after = Get-Content -Raw -LiteralPath $signals[2] | ConvertFrom-Json
@@ -96,7 +104,7 @@ function Test-Community([string]$Archive, [string]$Name, [string]$Previous) {
                     $after.status -ne 'NOT_CONFIGURED' -or @(Get-CommunityTasks | Where-Object State -eq 'Running').Count -ne 9) {
                     throw 'Idle restart did not replace the monitor and refresh its heartbeat.'
                 }
-                Write-Host 'Upgraded task states, idle restart and new heartbeat passed.'
+                Write-Host "$Name passed: task states, idle restart and new heartbeat."
             } finally { Pop-Location }
         }
         Write-Host "$Name passed: four pages, API, three fresh heartbeats, nine active tasks, QR encoding."
