@@ -2900,7 +2900,10 @@ class FullRecorder:
         # Joining decodable files cannot prove seamless coverage across a lost
         # stream. A final clean EOF without any later media is a normal end.
         reconnected = any(s.get("exit_reason") == "ffmpeg_exit" for s in accepted_attempts[:-1])
-        interrupted = session.get("status") == "interrupted" or reconnected or bool(
+        # A non-zero exit on the last usable segment can lose the tail even
+        # when the remaining media decodes. Ignore an empty end probe above.
+        abnormal_end = accepted_attempts[-1].get("exit_code") not in (None, 0)
+        interrupted = session.get("status") == "interrupted" or reconnected or abnormal_end or bool(
             reasons & {"monitor_shutdown", "monitor_interrupted", "stalled"})
         label = ("缺段_部分录像" if skipped else
                  "中断_部分录像" if disk_stop or interrupted else "完整")
@@ -2931,6 +2934,7 @@ class FullRecorder:
                 or ("含小范围裁尾，原片已保留" if trimmed else None)
                 or (f"缺少或无效的分段共 {len(skipped)} 个" if skipped else None)
                 or ("断流后已续录，无法确认分段之间连续" if reconnected else None)
+                or ("FFmpeg 异常退出，结尾可能缺失，原片已保留" if abnormal_end else None)
                 or ("录制曾中断，覆盖时间可能不完整" if interrupted else None),
             })
             self._logger.info(
@@ -2986,6 +2990,10 @@ class FullRecorder:
                 "-headers", self._stream_headers(room_id),
                 "-i", stream_url,
                 "-c", "copy",
+                # A stalled HTTP read can prevent q from being handled before
+                # Windows terminates FFmpeg. Flush complete FLV packets to the OS
+                # instead of leaving the file at an arbitrary AVIO buffer boundary.
+                "-flush_packets", "1",
                 str(out_path)]
         args = with_hls_history(args, history)
         historical = "-live_start_index" in args

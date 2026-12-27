@@ -28,6 +28,7 @@ class HttpCaptureSmoke(unittest.TestCase):
             self.skipTest("FFmpeg and ffprobe required")
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.release = threading.Event()
+        self.sent = threading.Event()
         self.calls = []
         owner = self
 
@@ -52,6 +53,7 @@ class HttpCaptureSmoke(unittest.TestCase):
                         self.wfile.flush()
                         if owner.release.wait(.13):
                             return
+                    owner.sent.set()
                     owner.release.wait(25)
                 except OSError:
                     pass  # Capture closed its socket on stop.
@@ -167,6 +169,33 @@ class HttpCaptureSmoke(unittest.TestCase):
         self.assertEqual(len(saved["package"]["missing_segments"]), 1)
         self.assertEqual(saved["segments"][0]["ffmpeg_error_kind"], "http_404")
         self.assertGreater(saved["segments"][1]["last_media_ts"], 0)
+
+    def test_stalled_http_tail_keeps_decodable_packets_after_forced_exit(self):
+        self.make_media()
+        self.assertTrue(self.rec.start(123, stream_url=self.base + "/hold.flv"))
+        self.assertTrue(self.sent.wait(20))
+        rec = self.rec._recs[123]
+        # The server holds the connection open without sending any more media.
+        # Wait for the writer to drain before simulating a forced process exit.
+        path = Path(rec["path"])
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            size = path.stat().st_size
+            time.sleep(.5)
+            if size > 65536 and path.stat().st_size == size:
+                break
+        else:
+            self.fail("FFmpeg did not reach the stalled tail")
+        proc = rec["proc"]
+        self.assertIsNone(proc.poll())
+        self.rec._kill_proc(proc)
+        self.assertNotIn(proc.poll(), (None, 0))
+        self.rec.stop(123)
+        self.ffmpeg("-xerror", "-err_detect", "explode", "-threads", "2", "-i", str(path),
+                    "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-")
+        saved = self.verify_package("partial", 1)
+        self.assertIn("结尾可能缺失", saved["package"]["error"])
+        self.assertTrue(path.is_file())
 
     def test_no_media_never_reports_recording_and_releases_the_slot(self):
         self.assertFalse(self.rec.start(123, stream_url=self.base + "/stall.flv"))

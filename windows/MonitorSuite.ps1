@@ -147,6 +147,17 @@ function Test-Listening([int]$port) {
     try { $client.Connect('127.0.0.1', $port); return $true } catch { return $false } finally { $client.Dispose() }
 }
 
+function Test-LocalDashboard {
+    # The API accepts TCP connections while rebuilding its state, before it
+    # can serve a snapshot. Do not open the browser on a startup 503.
+    try {
+        $health = Invoke-RestMethod -UseBasicParsing -Uri 'http://127.0.0.1:19527/api/health' -TimeoutSec 3 -MaximumRedirection 0 -ErrorAction Stop
+        if ($health.ok -isnot [bool] -or !$health.ok -or $health.name -cne 'LocalMonitorCenter') { return $false }
+        $page = Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 3 -MaximumRedirection 0 -ErrorAction Stop
+        return $page.StatusCode -eq 200
+    } catch { return $false }
+}
+
 function Start-Local {
     $saved = Get-Content -LiteralPath $runtimeFile -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($saved.root -ne $root) { throw 'Installation moved. Uninstall from the original folder before moving it.' }
@@ -165,14 +176,11 @@ function Start-Local {
     }
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
-        try {
-            $page = Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 3
-            if ($page.StatusCode -eq 200 -and (Test-Listening 19527)) {
-                Write-Host "MonitorSuite: $url"
-                if (-not $NoBrowser) { Start-Process $url }
-                return
-            }
-        } catch {}
+        if (Test-LocalDashboard) {
+            Write-Host "MonitorSuite: $url"
+            if (-not $NoBrowser) { Start-Process $url }
+            return
+        }
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $deadline)
     throw "Dashboard startup did not complete. See $state\*.log and run Status."

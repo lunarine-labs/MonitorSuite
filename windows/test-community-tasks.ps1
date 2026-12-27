@@ -84,3 +84,27 @@ foreach ($change in 'pid','time') {
     if (-not $refused) { throw "Approved restart followed a different process: $change" }
 }
 Write-Output 'Community task and process identity checks passed.'
+
+# Test the readiness probe without starting tasks or contacting a real installation.
+& {
+    $installer = Join-Path $root 'windows\MonitorSuite.ps1'
+    $tree = [System.Management.Automation.Language.Parser]::ParseFile($installer, [ref]$null, [ref]$errors)
+    if ($errors) { throw ($errors | Out-String) }
+    $probe = $tree.Find({param($item) $item -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq 'Test-LocalDashboard'}, $true)
+    . ([scriptblock]::Create($probe.Extent.Text))
+    $url = 'http://127.0.0.1:13000/'
+    function Invoke-RestMethod {
+        param([switch]$UseBasicParsing, $Uri, $TimeoutSec, $MaximumRedirection, $ErrorAction)
+        if ($Uri -ne 'http://127.0.0.1:19527/api/health' -or $case -eq 'starting') { throw '503' }
+        @{ ok=($case -ne 'unhealthy'); name=$(if ($case -eq 'other') { 'other' } else { 'LocalMonitorCenter' }) }
+    }
+    function Invoke-WebRequest {
+        param([switch]$UseBasicParsing, $Uri, $TimeoutSec, $MaximumRedirection, $ErrorAction)
+        if ($Uri -ne $url -or $case -eq 'web-down') { throw '503' }
+        @{ StatusCode=200 }
+    }
+    foreach ($case in 'starting','other','unhealthy','web-down','ready') {
+        if ((Test-LocalDashboard) -ne ($case -eq 'ready')) { throw "Incorrect dashboard readiness: $case" }
+    }
+}
+Write-Output 'Community startup checks passed.'
