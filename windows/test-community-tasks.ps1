@@ -32,6 +32,9 @@ foreach ($case in 'extra','target','shell','working','runtime','count') {
     if (-not $refused) { throw "Invalid task was accepted: $case" }
 }
 function New-ProbeRow($id, $parent, $program, $entry, $seconds) {
+    # Run-Task.ps1 expands the target before quoting it, including on
+    # runners whose TEMP directory uses a Windows 8.3 alias.
+    $entry = [IO.Path]::GetFullPath($entry)
     [pscustomobject]@{ProcessId=$id; ParentProcessId=$parent; ExecutablePath=$program
         CreationDate=([datetime]'2026-01-01').AddSeconds($seconds)
         CommandLine=('"{0}" "{1}"' -f $program,$entry)}
@@ -44,7 +47,7 @@ foreach ($missing in @($null,@())) {
 $node = Join-Path $fixture 'node.exe'
 $hub = Join-Path $fixture 'dashboard\runtime\hub-supervisor.mjs'
 $hubRow = New-ProbeRow 1 0 $node $hub 1
-$hubRow.CommandLine = '"{0}" "--env-file-if-exists=.env" "{1}"' -f $node, $hub
+$hubRow.CommandLine = '"{0}" "--env-file-if-exists=.env" "{1}"' -f $node, [IO.Path]::GetFullPath($hub)
 if (@(Get-CommunityProcesses -Rows @($hubRow) -ScriptPath $hub -NodePath $node).Count -ne 1) {
     throw 'Quoted Node launcher was not recognized.'
 }
