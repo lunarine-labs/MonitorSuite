@@ -6,7 +6,7 @@ from unittest import mock
 import zipfile
 
 from build_release import regular_files, verify_archive
-from release_policy import checked_path, check_paths, check_source_path, scan
+from release_policy import checked_path, check_paths, check_source_path, check_windows_path, scan
 
 
 class ReleasePolicyTests(unittest.TestCase):
@@ -24,6 +24,17 @@ class ReleasePolicyTests(unittest.TestCase):
                 check_source_path(path)
         check_source_path("dashboard/.env.example")
         check_source_path("dashboard/runtime/annual-report-store.mjs")
+
+    def test_windows_package_excludes_development_files(self):
+        for path in ("tools/run_offline_tests.py", "windows/test-community-tasks.ps1",
+                     "shared/test_media_runtime.py", "dashboard/tests/api.mjs",
+                     "dashboard/foo.test.mjs", ".github/scripts/test-python.ps1",
+                     "apps/douyin-recorder/demo.py", "apps/douyin-recorder/index.html",
+                     "dashboard/examples/hub-demo/page.tsx", "dashboard/Tests/one.mjs",
+                     "apps/douyin-recorder/Demo.py", "services/robin-relay/src/index.ts"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                check_windows_path(path)
+        check_windows_path("shared/community-tasks.ps1")
 
     def test_privacy_check(self):
         scan("demo.py", b"https://example.com/api/users/123 help@example.com")

@@ -288,6 +288,7 @@ function mapDynamicRow(row) {
     : {};
   return {
     id: "dynamic:" + row.dynamic_id,
+    relayEventId: "bilibili-dynamic:" + row.dynamic_id,
     type: "dynamic",
     sourceId: "bili_dynamic",
     sourceName: String(row.author_name || row.watch_name || "B站动态"),
@@ -644,6 +645,7 @@ export function createMonitorRuntime({
   let lastDouyinScan = 0;
   let lastAnnualCheckDay = "";
   let pendingControl = null;
+  const ackFile = config === sourceConfig ? notificationAckRequestPath : path.join(path.dirname(eventFile), "notification-ack-request.json");
   let notificationAckWrite = Promise.resolve();
   let lastControlFingerprint = "";
 
@@ -822,6 +824,7 @@ export function createMonitorRuntime({
           && biliLive.status !== "FAIL"
           && knownLiveStates.includes(perRoomStatus);
         nextRooms[room] = {
+          relayEventId: perRoomTrustworthy ? perRoom.live_event_id || "" : previousRooms[room]?.relayEventId || "",
           active: perRoomTrustworthy
             ? ["LIVE", "LIVING", "ONLINE"].includes(perRoomStatus)
             : Boolean(previousRooms[room]?.active),
@@ -918,7 +921,9 @@ export function createMonitorRuntime({
         title,
         detail,
         timestamp,
-        url: "",
+        relayEventId: serviceId !== "bili_live" ? "" : starting ? nextRooms[roomId]?.relayEventId || ""
+          : previousRooms[roomId]?.relayEventId ? previousRooms[roomId].relayEventId + ":end" : "",
+        url: serviceId === "bili_live" && roomId ? "https://live.bilibili.com/" + roomId : "",
       });
     };
 
@@ -975,12 +980,13 @@ export function createMonitorRuntime({
       observations.dynamicIds = rows.map((event) => event.id).slice(0, 100);
     }
 
-    const { added, updated } = await timelineStore.apply({
+    const { added, signals, updated } = await timelineStore.apply({
+      notify: Boolean(timelineStore.observation("business")),
       events: candidates,
       updates: timelineUpdates,
       observations,
     });
-    for (const event of added) broadcast("timeline", event);
+    for (const event of signals) broadcast("timeline", event);
     for (const event of updated) broadcast("timeline-update", event);
     const annualCheckDay = String(timestamp).slice(0, 10);
     if (annualCheckDay && annualCheckDay !== lastAnnualCheckDay) {
@@ -1295,8 +1301,15 @@ export function createMonitorRuntime({
           ],
           90000,
         );
+        if ([73, 74].includes(restarted.code)) {
+          const reason = restarted.code === 73
+            ? "录制已开始，已取消重启"
+            : "无法确认录制空闲，已取消重启";
+          await audit("action-blocked-recording", { serviceId: preview.serviceId, action: preview.action, reason });
+          throw new RequestError(reason);
+        }
         if (restarted.code !== 0) {
-          throw new Error(restarted.stderr.trim() || "动态监控重启失败");
+          throw new Error("重启失败，请检查本机任务和监控日志");
         }
       } else {
         // Only an allowlisted _MonitorSuiteCommunity task can reach this branch. Arbitrary
@@ -1355,18 +1368,24 @@ export function createMonitorRuntime({
 
     const existing = activeServiceActions.get(preview.serviceId);
     if (existing) {
+      if (existing.action !== preview.action ||
+          existing.taskName !== preview.taskName) {
+        throw new RequestError("该服务正在执行另一项操作，请完成后刷新");
+      }
       actionPreviews.delete(token);
-      const result = await existing;
+      const result = await existing.operation;
       return { ...result, coalesced: true };
     }
 
     actionPreviews.delete(token);
     const operation = runAction(preview);
-    activeServiceActions.set(preview.serviceId, operation);
+    activeServiceActions.set(preview.serviceId, {
+      operation, action: preview.action, taskName: preview.taskName,
+    });
     try {
       return await operation;
     } finally {
-      if (activeServiceActions.get(preview.serviceId) === operation) {
+      if (activeServiceActions.get(preview.serviceId)?.operation === operation) {
         activeServiceActions.delete(preview.serviceId);
       }
     }
@@ -1374,6 +1393,7 @@ export function createMonitorRuntime({
 
   async function handler(req, res) {
     const origin = req.headers.origin;
+    if (!timersStarted) return sendJson(res, 503, { error: "监控面板正在启动，请稍后重试" }, origin);
     if (req.method === "OPTIONS") {
       if (origin && !ALLOWED_ORIGINS.has(origin)) {
         return sendJson(res, 403, { error: "来源不允许" });
@@ -1459,13 +1479,19 @@ export function createMonitorRuntime({
         );
       }
       if (req.method === "POST" && url.pathname === "/api/notifications/acknowledge") {
+        const body = await readBody(req);
+        const requested = body?.through === undefined ? Date.now() : Date.parse(body.through);
+        if (!Number.isFinite(requested) || requested <= 0) throw new RequestError("确认时间无效");
         const action = {
-          actionId: randomUUID(),
-          action: "acknowledge",
-          source: "website",
-          occurredAt: new Date().toISOString(),
+          actionId: randomUUID(), action: "acknowledge", eventId: "*", source: "website",
+          occurredAt: new Date(Math.min(Date.now(), requested)).toISOString(),
         };
-        const write = () => writeJsonAtomic(notificationAckRequestPath, action);
+        const write = async () => {
+          // Neither an old tab nor a delayed client retry may roll the cloud cutoff back.
+          if ((timelineStore.observation("signals")?.through || 0) >= Date.parse(action.occurredAt)) return;
+          await writeJsonAtomic(ackFile, action);
+          await timelineStore.apply({ ack: action });
+        };
         notificationAckWrite = notificationAckWrite.then(write, write);
         await notificationAckWrite;
         broadcast("notification-ack", action);
@@ -1473,12 +1499,14 @@ export function createMonitorRuntime({
       }
       if (req.method === "POST" && url.pathname === "/api/notifications/remote-ack") {
         const body = await readBody(req);
+        const eventId = typeof body?.eventId === "string" ? body.eventId.trim() : "";
+        if (!eventId || eventId === "*" || eventId.length > 160) throw new RequestError("缺少有效的单条通知编号");
         const action = {
-          actionId: String(body?.actionId || randomUUID()),
-          action: "acknowledge",
-          source: String(body?.source || "remote"),
+          actionId: String(body?.actionId || randomUUID()), eventId, action: "acknowledge",
+          source: body?.source === "app" ? "app" : "remote",
           occurredAt: String(body?.occurredAt || new Date().toISOString()),
         };
+        await timelineStore.apply({ ack: action });
         broadcast("notification-ack", action);
         return sendJson(res, 200, { ok: true, ...action }, origin);
       }
@@ -1625,6 +1653,7 @@ export function createMonitorRuntime({
         const control = await readControlState();
         if (res.destroyed || res.writableEnded) return;
         res.write("event: control\ndata: " + JSON.stringify(control) + "\n\n");
+        res.write("event: notification-snapshot\ndata: " + JSON.stringify(timelineStore.unread()) + "\n\n");
         const firstVisibleClient = sseClients.size === 0;
         sseClients.add(res);
         scheduleFastPoll();
@@ -1734,24 +1763,31 @@ export function createMonitorRuntime({
   }
 
   async function start() {
-    await mkdir(backupDirectory, { recursive: true });
-    await Promise.all([
-      timelineStore.init(),
-      activityStore.init(),
-      annualReportStore.init(),
-      gameNews ? gameNews.init() : Promise.resolve(),
-      movieEasterEgg ? movieEasterEgg.init() : Promise.resolve(),
-      importantDateStore.init(),
-    ]);
-    await Promise.all([pollFast(), refreshDiagnostics()]);
-    void pollTruth();
-    // Timers only after listen succeeds — registering them first meant a
-    // port-in-use failure left an unkillable half-alive process that kept
-    // polling forever while serving no API.
+    // Reserve the port before touching the live stores, polling or running a pending action.
     await new Promise((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(config.api.port, config.api.host, resolve);
+      const onError = error => { server.removeListener("listening", onListen); reject(error); };
+      const onListen = () => { server.removeListener("error", onError); resolve(); };
+      server.once("error", onError);
+      server.once("listening", onListen);
+      server.listen(config.api.port, config.api.host);
     });
+    try {
+      await mkdir(backupDirectory, { recursive: true });
+      await Promise.all([
+        timelineStore.init(),
+        activityStore.init(),
+        annualReportStore.init(),
+        gameNews ? gameNews.init() : Promise.resolve(),
+        movieEasterEgg ? movieEasterEgg.init() : Promise.resolve(),
+        importantDateStore.init(),
+      ]);
+      await Promise.all([pollFast(), refreshDiagnostics()]);
+    } catch (error) {
+      await new Promise(resolve => server.close(resolve));
+      activityStore.close();
+      throw error;
+    }
+    void pollTruth();
     timersStarted = true;
     scheduleFastPoll();
     truthTimer = setInterval(() => { void pollTruthWhileObserved(); }, config.api.truthVerifyMs);
@@ -1772,6 +1808,7 @@ export function createMonitorRuntime({
     for (const client of sseClients) client.end();
     await new Promise((resolve) => server.close(resolve));
     while (fastInFlight) await new Promise(resolve => setTimeout(resolve, 10));
+    await Promise.allSettled([...activeServiceActions.values()].map(entry => entry.operation));
     activityStore.close();
   }
 

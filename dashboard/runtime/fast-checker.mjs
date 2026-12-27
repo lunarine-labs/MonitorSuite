@@ -118,10 +118,17 @@ export async function checkDynamic(service, nowSeconds, verified) {
     status = worstStatus(status, "WARN");
     notes.push("登录态暂时无法校验（网络或平台限制），不是已确认过期");
   }
-  const failedTargets = Object.entries(health?.targets || {}).filter(([, item]) => !item.ok);
+  const failedTargets = Object.entries(health?.targets || {}).filter(([, item]) => item?.ok !== true);
   if (failedTargets.length || Number(health?.fetch_failures || 0) > 0) {
     status = worstStatus(status, "WARN");
-    notes.push(`目标抓取失败：${failedTargets.map(([mid, item]) => item.name || mid).join("、") || health.fetch_failures + "个"}`);
+    const limited = failedTargets.filter(([, item]) => item?.error_type === "risk_control");
+    const other = failedTargets.filter(([, item]) => item?.error_type !== "risk_control");
+    if (limited.length) {
+      const login = health.login_state?.ok === true && !authFailed ? "，登录检查正常" : "";
+      notes.push(`平台风控影响 ${limited.map(([mid, item]) => item.name || mid).join("、")}${login}`);
+    }
+    const failures = Math.max(failedTargets.length, Number(health.fetch_failures || 0)) - limited.length;
+    if (failures > 0) notes.push(`目标抓取失败：${other.map(([mid, item]) => item?.name || mid).join("、") || failures + "个"}`);
   }
   if (Number(health?.delivery_pending_count || 0) > 0 && (
     Number(health.delivery_oldest_pending_age_sec || 0) >= Number(health.delivery_backlog_warn_seconds || 900) ||
@@ -177,7 +184,10 @@ export async function checkLive(service, nowSeconds, verified) {
           String(roomId),
           {
             status: String(value?.status || "UNKNOWN").toUpperCase(),
-            active: Boolean(value?.active),
+            active: value?.active === false ? false : value?.active === true ? true : null,
+            live_event_id: String(value?.live_event_id || ""),
+            recording: Boolean(value?.recording),
+            capture_start_pending: Boolean(value?.capture_start_pending),
             checked_at_ts: Number(value?.checked_at_ts || 0) || null,
           },
         ]),
@@ -201,8 +211,22 @@ export async function checkLive(service, nowSeconds, verified) {
     status = worstStatus(status, "WARN");
     notes.push(`业务状态 ${sourceStatus}`);
   }
+  if (heartbeat?.recording_disk?.low || heartbeat?.recording_disk?.blocked) {
+    status = worstStatus(status, "WARN");
+    notes.push(heartbeat.recording_disk.blocked ? "磁盘空间不足，录像暂停" : "剩余空间可能不足以完成录制和打包");
+  }
+  if (rooms.length && (Object.keys(roomStates || {}).length !== rooms.length || rooms.some(id => !roomStates?.[id]))) {
+    status = worstStatus(status, "WARN");
+    notes.push("缺少部分直播间状态");
+  }
   const badRooms = Object.entries(roomStates || {}).filter(([, room]) =>
-    ["RATE_LIMITED", "NETWORK_DOWN", "ERROR", "NO_DATA", "UNKNOWN"].includes(room.status));
+    !["LIVE", "NOT_LIVE", "ROUND"].includes(room.status));
+  const staleRooms = Object.entries(roomStates || {}).filter(([, room]) =>
+    room.checked_at_ts && nowSeconds - room.checked_at_ts > service.staleSeconds);
+  if (staleRooms.length) {
+    status = worstStatus(status, "WARN");
+    notes.push("房间长时间未更新 " + staleRooms.map(([id]) => id).join("、"));
+  }
   if (badRooms.length) {
     status = worstStatus(status, "WARN");
     notes.push(`房间检测异常：${badRooms.map(([id, room]) => `${id} ${room.status}`).join("、")}`);
@@ -224,6 +248,9 @@ export async function checkLive(service, nowSeconds, verified) {
       rooms,
       room_id: Number(heartbeat?.room_id || 0) || null,
       source_status: sourceStatus,
+      packaging: Boolean(heartbeat?.packaging),
+      media_version: heartbeat?.media_tools?.version || "",
+      recording_disk: heartbeat?.recording_disk || null,
       room_states: roomStates,
     },
     source_latency_ms: Math.round(performance.now() - started),
@@ -231,7 +258,7 @@ export async function checkLive(service, nowSeconds, verified) {
   };
 }
 
-async function checkDouyin(service, nowSeconds, verified) {
+export async function checkDouyin(service, nowSeconds, verified) {
   const started = performance.now();
   const health = await readJson(service.healthPath);
   const heartbeatAge = ageSeconds(health?.last_heartbeat_ts, nowSeconds);
@@ -262,6 +289,19 @@ async function checkDouyin(service, nowSeconds, verified) {
     status = worstStatus(status, "WARN");
     notes.push("直播间检测成功时间过旧");
   }
+  const states = health?.room_states || {};
+  const probes = health?.room_probes;
+  const stale = Object.entries(probes ?? (Object.keys(states).length === monitoringCount ? states : {}))
+    .filter(([, item]) => {
+      if (!probes && item?.recording) return false;
+      const last = probes ? Math.max(...[item?.started_at, item?.last_media_ts, item?.last_success_ts].map(epochSeconds))
+        : epochSeconds(item?.updated_at);
+      return Boolean(item?.stale) || Number(item?.failures) >= 5 || (probes && last <= 0) || (last > 0 && nowSeconds - last > service.businessStaleSeconds);
+    }).map(([key]) => states[key]?.anchor_name || key.slice(0, 8));
+  if (stale.length || (probes && Object.keys(probes).length !== monitoringCount)) {
+    status = worstStatus(status, "WARN");
+    notes.push(stale.length ? "房间检测异常或长时间未更新 " + stale.join("、") : "缺少部分房间的探测状态");
+  }
   if (diskFree >= 0 && diskLimit >= 0 && diskFree <= diskLimit) {
     status = worstStatus(status, "WARN");
     notes.push("录制磁盘空间低于安全阈值");
@@ -283,6 +323,9 @@ async function checkDouyin(service, nowSeconds, verified) {
       recording: Number(health?.recording_count || 0),
       live_unrecordable: Number(health?.live_unrecordable_count || 0),
       room_states: health?.room_states && typeof health.room_states === "object" ? health.room_states : {},
+      media_version: health?.media_tools?.version || "",
+      room_probes: probes || {},
+      stale_rooms: stale,
       errors: Number(health?.error_count || 0),
       disk_free_gb: diskFree,
       disk_limit_gb: diskLimit,

@@ -49,7 +49,7 @@ from src.recording_sessions import RecordingSessions, writer_alive, prepared_out
 from src.capture_timeline import CaptureTimelineGuard
 from src.feishu_outbox import FeishuOutbox
 from src.recording_runtime import (
-    RoomEventStore,
+    RoomEventStore, RoomProbes,
     atomic_write_json,
     build_audio_ffmpeg_output_args,
     capture_stop_requested,
@@ -62,6 +62,7 @@ from src.recording_runtime import (
     total_output_size,
     validate_media,
 )
+from shared.media_runtime import MediaTools
 from shared.recording_packager import merge_mp4_segments, resolve_cover, run_ffmpeg_with_progress, segment_files
 from shared.live_capture import LiveTrace, history_segments, media_protocol, platform_start, watch_muxed_media, with_hls_history
 from src.proxy import ProxyDetector
@@ -156,12 +157,14 @@ os_type = os.name
 clear_command = "cls" if os_type == 'nt' else "clear"
 color_obj = utils.Color()
 os.environ['PATH'] = ffmpeg_path + os.pathsep + current_env_path
+media_tools = MediaTools(ffmpeg_path)
 
 runtime_dir = Path(script_path) / 'logs'
 runtime_dir.mkdir(parents=True, exist_ok=True)
 main_lock_path = runtime_dir / 'dlr_main.lock'
 main_lease_path = runtime_dir / 'dlr_main_lease.json'
 health_file_path = runtime_dir / 'dlr_health.json'
+room_probes = RoomProbes()
 room_event_store = RoomEventStore(runtime_dir / 'dlr_room_states.json', runtime_dir / 'dlr_events.jsonl')
 live_trace = LiveTrace(runtime_dir / 'live_timings.jsonl', 'douyin')
 recording_sessions = RecordingSessions(runtime_dir / 'recording_sessions', warn=logger.warning)
@@ -277,7 +280,8 @@ def mark_business_cycle(success: bool, error: str = '') -> None:
             _last_cycle_error = (error or '')[:300]
 
 
-def mark_monitor_probe(success: bool, error: str = '') -> None:
+def mark_monitor_probe(success: bool, error: str = '', *, url: str, media: bool = False) -> None:
+    room_probes.observe(url, success, media)
     global _last_monitor_probe_ts, _last_monitor_success_ts
     global _consecutive_monitor_failures, _last_monitor_error
     now = time.time()
@@ -310,6 +314,9 @@ def _write_runtime_health() -> None:
         disk_free_gb = round(shutil.disk_usage(disk_check_path).free / (1024 ** 3), 2)
     except OSError:
         disk_free_gb = -1
+    probes = room_probes.snapshot()
+    with recording_sessions.lock:
+        jobs = list(recording_sessions.jobs.values())
     payload = {
         'instance_id': _instance_id,
         'pid': os.getpid(),
@@ -323,12 +330,17 @@ def _write_runtime_health() -> None:
         'last_monitor_success_ts': monitor_success_ts,
         'consecutive_monitor_failures': monitor_failures,
         'last_monitor_error': monitor_error,
-        'monitoring_count': int(globals().get('monitoring') or 0),
+        'monitoring_count': len(probes),
+        'room_probes': probes,
+        'capture_jobs': sum(job['status'] == 'recording' for job in jobs),
+        'processing_jobs': sum(job['status'] == 'processing' for job in jobs),
         'recording_count': len(globals().get('recording') or ()),
         'live_unrecordable_count': len(globals().get('live_unrecordable') or ()),
         'room_states': room_event_store.snapshot(),
         'error_count': int(globals().get('error_count') or 0),
         'disk_free_gb': disk_free_gb,
+        'media_tools': media_tools.snapshot(busy=bool(globals().get('recording')) or any(
+            job['status'] in ('recording', 'processing') for job in jobs)),
         'disk_limit_gb': float(globals().get('disk_space_limit') or 1.0),
         'updated_at': datetime.datetime.now().astimezone().isoformat(),
     }
@@ -625,7 +637,7 @@ def finalize_segmented_recording(
         live_title: str,
         cover_base: str | None,
         is_original_delete: bool = True, package_label: str = '本段已打包',
-        repair_tail: bool = False, prepared_segments: dict | None = None, last_segment: int = -1) -> bool:
+        repair_tail: bool = False, prepared_segments: dict | None = None, last_segment: int = -1) -> str | bool:
     """Convert one session's TS segments and assemble a tagged, covered MP4."""
     source_segments = segment_files(segment_pattern)
     if not source_segments:
@@ -713,7 +725,7 @@ def finalize_segmented_recording(
                     intermediate.unlink(missing_ok=True)
                 except OSError:
                     pass
-        return True
+        return str(complete_path)
     else:
         logger.error(f'[{anchor_name}] 自动打包失败，分段文件已保留：{detail}')
         return False
@@ -731,7 +743,7 @@ def recover_abandoned_recordings() -> int:
     return imported + recovered
 
 
-def finalize_recording_job(job: dict) -> bool:
+def finalize_recording_job(job: dict) -> str | bool:
     pattern, save_type = job['output_pattern'], job['save_type'].upper()
     audio = any(token in save_type for token in ('MP3', 'M4A', '音频'))
     packaging_ts = bool(job.get('package_requested') and save_type == 'TS')
@@ -749,8 +761,9 @@ def finalize_recording_job(job: dict) -> bool:
                                                 '异常中断_本段已打包' if job.get('retain_source') else '本段已打包',
                                                 repair_tail=bool(job.get('retain_source')),
                                                 prepared_segments=job.get('prepared_segments'),
-                                                 last_segment=job.get('last_segment', -1))
-        return bool(converts_mp4(pattern, False, repair_tail=bool(job.get('retain_source'))))
+                                                last_segment=job.get('last_segment', -1))
+        converted = converts_mp4(pattern, False, repair_tail=bool(job.get('retain_source')))
+        return str(converted) if converted else False
     if 'M4A' in save_type:
         # Capture uses fragmented MP4 for crash survival. Publish a conventional
         # faststart M4A only after verification, never overwrite the sole source
@@ -793,14 +806,19 @@ def can_finalize_recording_job(job: dict) -> bool:
 
 def notify_finalization_failure(job: dict) -> None:
     anchor = job.get('anchor_name', '抖音主播')
+    try:
+        count = sum(1 for p in output_files(job["output_pattern"]) if p.stat().st_size > 0)
+        sources = f"原路径仍有 {count} 个非空源文件。" if count else "原路径未找到非空源文件，请先核对存档。"
+    except OSError:
+        sources = "暂时无法核对源文件。"
     # Do not send raw FFmpeg errors: they may contain signed media URLs.
     accepted = feishu_outbox.enqueue(f'⚠️ {anchor} 录像收尾失败',
         f'**{anchor} 的录像未能完成自动收尾**\n'
-        f'已尝试 {job.get("attempts", 0)} 次，自动重试已停止。原始文件保留，未删除。\n'
+        f'已尝试 {job.get("attempts", 0)} 次，自动重试已停止。{sources}\n'
         f'录像位置：{Path(job["output_pattern"]).parent}\n'
         f'会话编号：{job["id"]}\n'
         f'排除磁盘空间或文件问题后，在录制器目录运行：\n'
-        f'`.runtime\\python.exe retry_recording.py {job["id"]}`\n'
+        f'`.runtime\\Scripts\\python.exe retry_recording.py {job["id"]}`\n'
         '此操作只重新收尾，不会重新开播或中断其他录制。',
         event_id=f'douyin-finalize:{job["id"]}:{job.get("retry_generation", 0)}', event_type='recording_error')
     if not accepted:
@@ -808,11 +826,8 @@ def notify_finalization_failure(job: dict) -> None:
 
 
 def cleanup_recording_job(job: dict) -> None:
-    if job.get('retain_source'):
-        return
-    if job.get('delete_origin') and job.get('package_requested') and job['save_type'] == 'TS':
-        for source in output_files(job['output_pattern']):
-            source.unlink(missing_ok=True)
+    from src.recording_sessions import cleanup_verified_sources
+    cleanup_verified_sources(job)
 
 
 def converts_m4a(converts_file_path: str, is_original_delete: bool = True) -> None:
@@ -1208,7 +1223,7 @@ def check_subprocess(record_name: str, record_url: str, ffmpeg_command: list, sa
             if current_size > last_size:
                 last_size = current_size
                 last_growth_at = now
-                mark_monitor_probe(True)
+                mark_monitor_probe(True, url=record_url, media=True)
                 if on_started and not started_callback_sent:
                     on_started()
                     started_callback_sent = True
@@ -2064,13 +2079,13 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                         anchor_name = port_info.get("anchor_name", '')
 
                     if not port_info.get("anchor_name", ''):
-                        mark_monitor_probe(False, f'{platform}直播间信息获取失败')
+                        mark_monitor_probe(False, f'{platform}直播间信息获取失败', url=record_url)
                         print(f'序号{count_variable} 网址内容获取失败,进行重试中...获取失败的地址是:{url_data}')
                         with max_request_lock:
                             error_count += 1
                             error_window.append(1)
                     else:
-                        mark_monitor_probe(True)
+                        mark_monitor_probe(True, url=record_url)
                         anchor_name = clean_name(anchor_name)
                         record_name = f'序号{count_variable} {anchor_name}'
 
@@ -2750,7 +2765,7 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                 count_time = time.time()
 
                 except Exception as e:
-                    mark_monitor_probe(False, str(e))
+                    mark_monitor_probe(False, str(e), url=record_url)
                     logger.error(f"错误信息: {e} 发生错误的行数: {e.__traceback__.tb_lineno}")
                     with max_request_lock:
                         error_count += 1
@@ -3208,6 +3223,7 @@ while True:
                 update_file(url_config_file, old_str=replace_words[0], new_str=new_word, start_str=start_with)
 
         text_no_repeat_url = list(set(url_tuples_list))
+        room_probes.configure(row[1] for row in text_no_repeat_url if row[1] not in not_record_list)
 
         if len(text_no_repeat_url) > 0:
             for url_tuple in text_no_repeat_url:

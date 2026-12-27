@@ -26,10 +26,12 @@ import sys
 import time
 from pathlib import Path
 
+import psutil
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(SCRIPT_DIR.parents[1]))
-from shared.watchdog_alert_queue import stage_alert, refill_alerts
+from shared.watchdog_alert_queue import stage_alert, refill_alerts, discard_alerts
 from secure_store import load_secure_config
 
 CONFIG_JSON = SCRIPT_DIR / "config.json"
@@ -190,29 +192,56 @@ def heartbeat_age():
         return -1.0
 
 
-def _pid_matches_main(pid):
-    """Refuse to terminate a reused PID that no longer belongs to this monitor."""
-    if os.name != "nt":
-        return True
-    command = (
-        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
-        f"$p=Get-CimInstance Win32_Process -Filter 'ProcessId = {int(pid)}' "
-        "-ErrorAction SilentlyContinue; if ($p) { $p.CommandLine }"
-    )
-    try:
-        result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=10,
-            creationflags=_no_window_flags(),
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+def _is_monitor_command(argv):
+    if len(argv) < 2:
         return False
-    return result.returncode == 0 and str(MAIN_SCRIPT).lower() in (result.stdout or "").lower()
+    entry = 2 if argv[1] == "-B" else 1
+    return (len(argv) > entry and os.path.isabs(argv[entry]) and
+            os.path.normcase(os.path.normpath(argv[entry])) == os.path.normcase(str(MAIN_SCRIPT)))
+
+
+def _pid_matches_main(pid):
+    """Require this script as the entry point, including for Windows venv children."""
+    try:
+        proc = psutil.Process(pid)
+        if not _is_monitor_command(proc.cmdline()):
+            return False
+        if os.name != "nt":
+            return proc.is_running()
+        allowed = {os.path.normcase(str(PYTHONW)), os.path.normcase(str(PYTHONW.with_name('python.exe')))}
+        if os.path.normcase(proc.exe()) in allowed:
+            return proc.is_running()
+        parent = proc.parent()
+        return bool(parent and os.path.normcase(parent.exe()) in allowed
+                    and os.path.basename(proc.exe()).casefold() == os.path.basename(parent.exe()).casefold()
+                    and _is_monitor_command(parent.cmdline()) and proc.is_running())
+    except (OSError, psutil.Error, ValueError):
+        return False
+
+
+def writer_progress():
+    """Only check direct FFmpeg children of this monitor. Never return their command lines."""
+    if os.name != "nt":
+        return False
+    try:
+        pid = int(json.loads(HEARTBEAT_FILE.read_text(encoding="utf-8")).get("pid") or 0)
+        if not pid or not _pid_matches_main(pid):
+            return None
+        command = (
+            "$ErrorActionPreference='Stop'; "
+            f"$filter=\"ParentProcessId={pid} AND Name='ffmpeg.exe'\"; "
+            "$first=@{}; Get-CimInstance Win32_Process -Filter $filter | ForEach-Object {"
+            "$first[$_.ProcessId]=[long]$_.WriteTransferCount}; "
+            "if($first.Count){Start-Sleep -Seconds 3; "
+            "Get-CimInstance Win32_Process -Filter $filter | ForEach-Object {"
+            "if(-not $first.ContainsKey($_.ProcessId) -or [long]$_.WriteTransferCount -gt $first[$_.ProcessId])"
+            "{'growing'}}}"
+        )
+        check = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                               capture_output=True, timeout=12, creationflags=_no_window_flags())
+        return b"growing" in check.stdout if check.returncode == 0 else None
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+        return None
 
 
 def kill_main():
@@ -407,7 +436,7 @@ def queue_alert(text: str, key: str, cooldown: int = 0):
             return False
         if not save_state(state):
             return False
-    flush_pending_alerts(state, force=True)
+    flush_pending_alerts(state)
     return True
 
 
@@ -421,8 +450,16 @@ def schedule_recovery_retry(state):
     return delay
 
 
+def discard_resolved_alerts(state):
+    try:
+        discard_alerts(state, {"writer_protected", "recovery_failed", "crash_circuit"},
+                       STATE_FILE.with_suffix(".overflow.sqlite3"), save_state)
+    except Exception as exc:
+        log.error("撤销过期提醒失败，将在下次检查重试: %s", type(exc).__name__)
+
+
 def clear_recovery_backoff(state):
-    if state.get("recovery_failures") or state.get("next_recovery_ts"):
+    if state.pop("unverified_writer_checks", None) or state.get("recovery_failures") or state.get("next_recovery_ts"):
         state["recovery_failures"] = 0
         state["next_recovery_ts"] = 0
         save_state(state)
@@ -448,7 +485,11 @@ def check_once(do_restart=True, stale=300, respect_grace=True, startup=False):
     if respect_grace and running and process_age <= startup_grace:
         return False
     if running and 0 <= age <= stale:
-        clear_recovery_backoff(load_state())
+        if do_restart:
+            state = load_state()
+            clear_recovery_backoff(state)
+            discard_resolved_alerts(state)
+            flush_pending_alerts(state)
         return False
 
     if not running:
@@ -486,6 +527,20 @@ def check_once(do_restart=True, stale=300, respect_grace=True, startup=False):
         return True
 
     if running:
+        growing = writer_progress()
+        # The heartbeat can recover during the sample. Do not kill a recovered writer.
+        if 0 <= heartbeat_age() <= stale:
+            clear_recovery_backoff(state)
+            discard_resolved_alerts(state)
+            return False
+        if growing is None:
+            state["unverified_writer_checks"] = state.get("unverified_writer_checks", 0) + 1
+            save_state(state)
+        if growing or (growing is None and state["unverified_writer_checks"] <= 2):
+            log.warning("心跳异常，但 FFmpeg 仍在写入或状态待复核，暂缓自动重启")
+            queue_alert("B站监控心跳异常，录像仍在写入或暂时无法核实。已保留进程，将继续复核。",
+                        key="writer_protected", cooldown=1800)
+            return True
         if not kill_main():
             log.error("[WATCHDOG] %s；无法终止卡死进程", reason)
             schedule_recovery_retry(state)
@@ -522,6 +577,7 @@ def check_once(do_restart=True, stale=300, respect_grace=True, startup=False):
     state["recovery_failures"] = 0
     state["next_recovery_ts"] = 0
     save_state(state)
+    discard_resolved_alerts(state)
     if bootstrapping:
         log.info("直播主任务随看门狗启动（累计第 %d 次）。", state[count_key])
     else:
@@ -584,7 +640,6 @@ def main():
         while True:
             try:
                 update_resume_grace(last_cycle_ts, args.interval, args.stale)
-                flush_pending_alerts()
                 check_once(do_restart=True, stale=args.stale, startup=startup)
             except Exception as e:
                 log.exception("看门狗检查异常：%s", e)

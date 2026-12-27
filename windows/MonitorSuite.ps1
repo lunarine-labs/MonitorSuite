@@ -9,6 +9,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $root 'shared\community-tasks.ps1')
 $state = Join-Path $root 'var\windows'
 $runtimeFile = Join-Path $state 'runtime.json'
 $dashboard = Join-Path $root 'dashboard'
@@ -29,16 +30,12 @@ $tasks = @(
 )
 
 function Task-Arguments($spec) {
-    '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Target "{1}" -Runtime "{2}"' -f (Join-Path $PSScriptRoot 'Run-Task.ps1'), (Join-Path $root $spec.Target), $spec.Runtime
+    Get-CommunityTaskArguments $root (Join-Path $root $spec.Target) $spec.Runtime
 }
 
 function Owned-Task($spec) {
     $task = Get-ScheduledTask -TaskPath '\' -TaskName $spec.Name -ErrorAction SilentlyContinue
-    if ($task -and ($task.Actions.Count -ne 1 -or $task.Actions[0].WorkingDirectory -ne $root -or
-        $task.Actions[0].Arguments -ne (Task-Arguments $spec) -or
-        [IO.Path]::GetFileName($task.Actions[0].Execute) -ne 'powershell.exe')) {
-        throw "Task $($spec.Name) belongs to another installation. Uninstall it from the original folder."
-    }
+    if ($task) { Assert-CommunityTask $task $root (Join-Path $root $spec.Target) $spec.Runtime }
     $task
 }
 
@@ -150,6 +147,17 @@ function Test-Listening([int]$port) {
     try { $client.Connect('127.0.0.1', $port); return $true } catch { return $false } finally { $client.Dispose() }
 }
 
+function Test-LocalDashboard {
+    # The API accepts TCP connections while rebuilding its state, before it
+    # can serve a snapshot. Do not open the browser on a startup 503.
+    try {
+        $health = Invoke-RestMethod -UseBasicParsing -Uri 'http://127.0.0.1:19527/api/health' -TimeoutSec 3 -MaximumRedirection 0 -ErrorAction Stop
+        if ($health.ok -isnot [bool] -or !$health.ok -or $health.name -cne 'LocalMonitorCenter') { return $false }
+        $page = Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 3 -MaximumRedirection 0 -ErrorAction Stop
+        return $page.StatusCode -eq 200
+    } catch { return $false }
+}
+
 function Start-Local {
     $saved = Get-Content -LiteralPath $runtimeFile -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($saved.root -ne $root) { throw 'Installation moved. Uninstall from the original folder before moving it.' }
@@ -168,14 +176,11 @@ function Start-Local {
     }
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
-        try {
-            $page = Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 3
-            if ($page.StatusCode -eq 200 -and (Test-Listening 19527)) {
-                Write-Host "MonitorSuite: $url"
-                if (-not $NoBrowser) { Start-Process $url }
-                return
-            }
-        } catch {}
+        if (Test-LocalDashboard) {
+            Write-Host "MonitorSuite: $url"
+            if (-not $NoBrowser) { Start-Process $url }
+            return
+        }
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $deadline)
     throw "Dashboard startup did not complete. See $state\*.log and run Status."
@@ -184,15 +189,27 @@ function Start-Local {
 function Stop-Local {
     $owned = @($tasks | Where-Object { Owned-Task $_ })
     $active = @($owned | Where-Object { (Owned-Task $_).State -eq 'Running' })
-    $targets = @($owned | ForEach-Object { Join-Path $root $_.Target })
     if (-not $ForceStop) {
+        # A monitor started by its watchdog can outlive a stopped scheduler task.
+        # Never skip the recording check for a detached process we would terminate.
+        $checkRuntimes = @($active | ForEach-Object { $_.Runtime })
+        $pythonRows = @(Get-CommunityPythonRows)
+        foreach ($spec in $owned) {
+            if ($spec.Runtime -notin @('bili-live','douyin-recorder','twitch-live') -or
+                $spec.Runtime -in $checkRuntimes) { continue }
+            $bin = Join-Path $root "apps\$($spec.Runtime)\.runtime\Scripts"
+            $entryPath = Join-Path $root $spec.Target
+            if (@(Get-CommunityProcesses -Rows $pythonRows -ScriptPath $entryPath -RuntimeDirectory $bin).Count) {
+                $checkRuntimes += $spec.Runtime
+            }
+        }
         foreach ($entry in @(@{Runtime='bili-live';Scope='bili_live'}, @{Runtime='douyin-recorder';Scope='douyin_live'})) {
-            if ($active | Where-Object { $_.Runtime -eq $entry.Runtime }) {
+            if ($entry.Runtime -in $checkRuntimes) {
                 try { Invoke-Checked 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $root 'shared\check-recording-idle.ps1'),'-Scope',$entry.Scope) }
                 catch { throw 'Recording check blocked this operation. Confirm recordings have finished before using Stop-MonitorSuite.cmd -ForceStop or Uninstall-MonitorSuite.cmd -ForceStop.' }
             }
         }
-        if ($active | Where-Object { $_.Runtime -eq 'twitch-live' }) {
+        if ('twitch-live' -in $checkRuntimes) {
             $info = Get-Content -LiteralPath (Join-Path $root 'apps\twitch-live\data\health.json') -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($info.recording_count -ne 0) { throw 'Twitch may be recording. Wait for it to finish. If you have independently confirmed there is no active recording, use -ForceStop with the stop or uninstall command.' }
         }
@@ -200,24 +217,22 @@ function Stop-Local {
     foreach ($spec in ($active | Sort-Object { if ($_.Name -like '*Watchdog*') { 0 } else { 1 } })) {
         Stop-ScheduledTask -TaskName $spec.Name -TaskPath '\'
     }
-    # Watchdogs can spawn detached children. Match the full entrypoint before stopping.
-    $processes = @(Get-CimInstance Win32_Process | Where-Object {
-        $command = [string]$_.CommandLine
-        if ($_.Name -match '^(pythonw?|node)\.exe$') {
-            foreach ($target in $targets) {
-                if ($command.IndexOf($target, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
-            }
+    # Recheck exact entry points and process identity for detached workers.
+    $rows = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe' OR Name='node.exe'" -ErrorAction Stop)
+    foreach ($spec in $owned) {
+        if (-not $ForceStop -and $spec.Runtime -in @('bili-live','douyin-recorder','twitch-live') -and
+            $spec.Runtime -notin $checkRuntimes) { continue }
+        $scriptPath = Join-Path $root $spec.Target
+        if ($spec.Runtime -eq 'node') {
+            if (-not (Test-Path -LiteralPath $runtimeFile)) { continue }
+            $node = (Get-Content -LiteralPath $runtimeFile -Raw -Encoding UTF8 | ConvertFrom-Json).node
+            if (-not $node) { throw 'Missing Node runtime path.' }
+            $processes = @(Get-CommunityProcesses -Rows $rows -ScriptPath $scriptPath -NodePath $node)
+        } else {
+            $bin = Join-Path $root "apps\$($spec.Runtime)\.runtime\Scripts"
+            $processes = @(Get-CommunityProcesses -Rows $rows -ScriptPath $scriptPath -RuntimeDirectory $bin)
         }
-        return $false
-    })
-    foreach ($process in $processes) {
-        $current = Get-CimInstance Win32_Process -Filter "ProcessId = $($process.ProcessId)"
-        if (-not $current -or $current.CreationDate -ne $process.CreationDate) { continue }
-        $kill = Start-Process taskkill.exe -ArgumentList @('/PID', $process.ProcessId, '/T', '/F') -WindowStyle Hidden -Wait -PassThru
-        if ($kill.ExitCode -ne 0) {
-            $current = Get-CimInstance Win32_Process -Filter "ProcessId = $($process.ProcessId)"
-            if ($current -and $current.CreationDate -eq $process.CreationDate) { throw "Process $($process.ProcessId) did not exit." }
-        }
+        foreach ($process in $processes) { Stop-CommunityProcess $process -Tree }
     }
 }
 

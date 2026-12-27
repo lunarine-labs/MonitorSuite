@@ -3,7 +3,9 @@
 param(
     [Parameter(Mandatory)]
     [ValidateSet('bili_dynamic', 'bili_live', 'douyin_live')]
-    [string]$ServiceId
+    [string]$ServiceId,
+    [int]$ExpectedBiliPid = 0,
+    [long]$ExpectedStartTicks = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,45 +13,55 @@ $ErrorActionPreference = 'Stop'
 $suiteRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $roamingData = [Environment]::GetFolderPath('ApplicationData')
 
+. (Join-Path $suiteRoot 'shared\community-tasks.ps1')
 $specs = @{
     bili_dynamic = @{
         MainTask = '\BiliDynamicWatch_MonitorSuiteCommunity'
         WatchdogTask = '\BiliDynamicWatchdog_MonitorSuiteCommunity'
         ScriptPath = Join-Path $suiteRoot 'apps\bili-dynamic\bili_dynamic_watch.py'
-        RuntimePath = Join-Path $suiteRoot 'apps\bili-dynamic\.runtime\Scripts\pythonw.exe'
+        Runtime = 'bili-dynamic'
+        WatchdogScript = 'watchdog.py'
         LockPath = Join-Path $suiteRoot 'apps\bili-dynamic\data\bili_watch.lock'
     }
     bili_live = @{
         MainTask = '\BiliLiveMonitor_MonitorSuiteCommunity'
         WatchdogTask = '\BiliLiveMonitor_Watchdog_MonitorSuiteCommunity'
         ScriptPath = Join-Path $suiteRoot 'apps\bili-live\bili_live_monitor.py'
-        RuntimePath = Join-Path $suiteRoot 'apps\bili-live\.runtime\Scripts\pythonw.exe'
+        Runtime = 'bili-live'
+        WatchdogScript = 'live_monitor_watchdog.py'
         LockPath = Join-Path $roamingData 'monitorsuite_community_bili_live\monitor.lock'
     }
     douyin_live = @{
         MainTask = '\DouyinLiveRecorder_MonitorSuiteCommunity'
         WatchdogTask = '\DouyinLiveRecorder_Watchdog_MonitorSuiteCommunity'
         ScriptPath = Join-Path $suiteRoot 'apps\douyin-recorder\start_headless.py'
-        RuntimePath = Join-Path $suiteRoot 'apps\douyin-recorder\.runtime\Scripts\pythonw.exe'
+        Runtime = 'douyin-recorder'
+        WatchdogScript = 'dlr_watchdog.py'
         LockPath = $null
     }
 }
 
 $spec = $specs[$ServiceId]
-foreach ($name in @($spec.MainTask, $spec.WatchdogTask)) {
-    $task = Get-ScheduledTask -TaskName $name.TrimStart('\') -TaskPath '\' -ErrorAction Stop
-    if ($task.Actions.Count -ne 1 -or $task.Actions[0].WorkingDirectory -ne $suiteRoot) {
-        throw 'This task belongs to a different installation.'
+function Get-ServiceTask([string]$Name) {
+    $task = Get-ScheduledTask -TaskName $Name.TrimStart('\') -TaskPath '\' -ErrorAction Stop
+    $entry = if ($Name -eq $spec.MainTask) { $spec.ScriptPath } else {
+        Join-Path (Split-Path -Parent $spec.ScriptPath) $spec.WatchdogScript
     }
+    Assert-CommunityTask $task $suiteRoot $entry $spec.Runtime
+    if ($task.State -eq 'Disabled') { throw 'Resume monitoring before restarting a paused service.' }
+    return $task
 }
 
-if ($ServiceId -in @('bili_live', 'douyin_live')) {
+function Assert-Idle {
+    if ($ServiceId -notin @('bili_live', 'douyin_live')) { return }
     $guardPath = Join-Path $suiteRoot 'shared\check-recording-idle.ps1'
-    $guardOutput = @(& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass `
-        -File $guardPath -Scope $ServiceId 2>&1)
-    if ($LASTEXITCODE -ne 0) {
-        throw (($guardOutput | ForEach-Object { [string]$_ }) -join [Environment]::NewLine)
+    $guardOutput = @(& $guardPath -Scope $ServiceId -ExpectedBiliPid $ExpectedBiliPid 2>&1)
+    if ($LASTEXITCODE -in @(3, 4)) {
+        $guardExit = $LASTEXITCODE
+        [Console]::Error.WriteLine(($guardOutput -join [Environment]::NewLine))
+        exit (70 + $guardExit)
     }
+    if ($LASTEXITCODE -ne 0) { throw 'Recording state could not be checked.' }
 }
 
 function Get-ServiceHeartbeat {
@@ -71,104 +83,124 @@ function Get-ServiceHeartbeat {
     } catch { return $null }
 }
 
-function Invoke-TaskCommand {
-    param([Parameter(Mandatory)][string[]]$Arguments)
-    $process = Start-Process -FilePath 'schtasks.exe' -ArgumentList $Arguments `
-        -WindowStyle Hidden -Wait -PassThru
-    return $process.ExitCode
+function Stop-ServiceTask([string]$Name) {
+    $task = Get-ServiceTask $Name
+    if ($task.State -ne 'Ready') {
+        Stop-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null
+    }
+}
+
+function Start-ServiceTask([string]$Name) {
+    $task = Get-ServiceTask $Name
+    if ($task.State -eq 'Ready') {
+        Start-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null
+    } elseif ($task.State -notin @('Running', 'Queued')) {
+        throw "Unexpected task state for $Name ($($task.State))."
+    }
 }
 
 function Get-ManagedProcesses {
-    $expectedScript = [System.IO.Path]::GetFullPath($spec.ScriptPath).ToLowerInvariant()
-    return @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-        $exe = [string]$_.ExecutablePath
-        $command = [string]$_.CommandLine
-        $exe -and $command -and
-        ([IO.Path]::GetFileName($exe) -match '^pythonw?\.exe$') -and
-        ($command.ToLowerInvariant().Contains($expectedScript))
+    $bin = Join-Path (Split-Path -Parent $spec.ScriptPath) '.runtime\Scripts'
+    Get-CommunityProcesses -Rows @(Get-CommunityPythonRows) -ScriptPath $spec.ScriptPath -RuntimeDirectory $bin
+}
+
+function Assert-ExpectedProcess($Rows) {
+    if (-not $ExpectedBiliPid -and -not $ExpectedStartTicks) { return }
+    $owners = @($Rows | Where-Object {
+        $_.ProcessId -eq $ExpectedBiliPid -and $_.CreationDate.ToUniversalTime().Ticks -eq $ExpectedStartTicks
     })
+    if ($ServiceId -ne 'bili_live' -or $owners.Count -ne 1) {
+        throw 'The approved process has changed. No restart was performed.'
+    }
 }
 
-# End both tasks first, then remove only an older exact project-owned process.
-# This also recovers legacy DETACHED_PROCESS instances left by previous builds.
+# Validate both definitions before stopping either one.
+$null = Get-ServiceTask $spec.MainTask
+$null = Get-ServiceTask $spec.WatchdogTask
 $oldHeartbeat = Get-ServiceHeartbeat
-$oldPids = @((Get-ManagedProcesses) | ForEach-Object ProcessId)
+$oldProcesses = @(Get-ManagedProcesses)
+Assert-ExpectedProcess $oldProcesses
+$oldPids = @($oldProcesses | ForEach-Object ProcessId)
 if ($oldHeartbeat) { $oldPids += $oldHeartbeat.ProcessId }
-$restartEpoch = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0
+Assert-Idle
+# A pending restart must never be inherited by a replacement process.
+if ($ExpectedBiliPid) { Assert-ExpectedProcess @(Get-ManagedProcesses) }
 $watchdogStarted = $false
-try {
-[void](Invoke-TaskCommand @('/End', '/TN', $spec.WatchdogTask))
-[void](Invoke-TaskCommand @('/End', '/TN', $spec.MainTask))
-Start-Sleep -Milliseconds 700
-
-$managed = @(Get-ManagedProcesses)
-foreach ($process in $managed) {
-    try {
-        Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop
-    } catch {
-        # A process can exit naturally between CIM enumeration and Stop-Process.
-        # Ignore only that benign race; access-denied or a still-live PID fails.
-        if (Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue) {
-            throw
-        }
-    }
-}
-
-$deadline = [DateTime]::UtcNow.AddSeconds(8)
-do {
-    $remaining = @(Get-ManagedProcesses)
-    if ($remaining.Count -eq 0) { break }
-    Start-Sleep -Milliseconds 250
-} while ([DateTime]::UtcNow -lt $deadline)
-
-if ($remaining.Count -gt 0) {
-    throw ('旧监控进程未退出: {0}' -f (($remaining | ForEach-Object ProcessId) -join ','))
-}
-
-# The lock is safe to remove only after no matching managed process exists.
-if ($spec.LockPath -and (Test-Path -LiteralPath $spec.LockPath)) {
-    Remove-Item -LiteralPath $spec.LockPath -Force
-}
-
-# Start the authoritative main task first so Task Scheduler owns the long-lived
-# process. The watchdog starts second and must not race to create a duplicate.
-$mainExit = Invoke-TaskCommand @('/Run', '/TN', $spec.MainTask)
-if ($mainExit -ne 0) { throw "主任务启动失败，schtasks exit=$mainExit" }
-Start-Sleep -Milliseconds 1200
-$watchdogExit = Invoke-TaskCommand @('/Run', '/TN', $spec.WatchdogTask)
-if ($watchdogExit -ne 0) { throw "看门狗任务启动失败，schtasks exit=$watchdogExit" }
-$watchdogStarted = $true
-
-# Starting a task is not proof that its main process survived the single-instance
-# lock. Require a different owned PID plus a new heartbeat, shared by web/mobile.
-$deadline = [DateTime]::UtcNow.AddSeconds(40)
 $newHeartbeat = $null
-do {
-    $candidate = Get-ServiceHeartbeat
-    $ownedPids = @((Get-ManagedProcesses) | ForEach-Object ProcessId)
-    $watchdogRunning = (Get-ScheduledTask -TaskName $spec.WatchdogTask.TrimStart('\') -ErrorAction Stop).State -eq 'Running'
-    if ($candidate -and $candidate.ProcessId -gt 0 -and
-        $candidate.ProcessId -notin $oldPids -and $candidate.ProcessId -in $ownedPids -and
-        $candidate.Timestamp -ge $restartEpoch -and $watchdogRunning) {
-        $newHeartbeat = $candidate
-        break
+try {
+    Stop-ServiceTask $spec.WatchdogTask
+    # IgnoreNew tasks can accept a start request while an old instance is
+    # stopping, without actually launching another process.
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ((Get-ServiceTask $spec.WatchdogTask).State -ne 'Ready') {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Watchdog did not stop.' }
+        Start-Sleep -Milliseconds 250
     }
-    Start-Sleep -Milliseconds 750
-} while ([DateTime]::UtcNow -lt $deadline)
-if (-not $newHeartbeat) { throw '重启后未确认新的主进程和有效心跳，请检查任务及日志' }
+    # A room may have started while the watchdog was stopping.
+    if ($ExpectedBiliPid) { Assert-ExpectedProcess @(Get-ManagedProcesses) }
+    Assert-Idle
+    Stop-ServiceTask $spec.MainTask
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ((Get-ServiceTask $spec.MainTask).State -ne 'Ready') {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Monitor task did not stop.' }
+        Start-Sleep -Milliseconds 250
+    }
 
-[pscustomobject]@{
-    ok = $true
-    serviceId = $ServiceId
-    stoppedPids = @($managed | ForEach-Object ProcessId)
-    startedMainTask = $spec.MainTask
-    startedWatchdogTask = $spec.WatchdogTask
-    verifiedPid = $newHeartbeat.ProcessId
-    heartbeatTimestamp = $newHeartbeat.Timestamp
-} | ConvertTo-Json -Compress
+    foreach ($process in $oldProcesses) { Stop-CommunityProcess $process }
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    do {
+        $remaining = @(Get-ManagedProcesses)
+        if ($remaining.Count -eq 0) { break }
+        Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($remaining.Count -gt 0) { throw 'Old monitor processes did not exit.' }
+
+    if ($spec.LockPath -and (Test-Path -LiteralPath $spec.LockPath)) {
+        Remove-Item -LiteralPath $spec.LockPath -Force
+    }
+
+    $restartEpoch = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0
+    Start-ServiceTask $spec.MainTask
+    # Give the main task exclusive time to obtain its lock. Keep the original
+    # requirement of a fresh heartbeat, an owned, changed PID and a live watchdog.
+    $deadline = [DateTime]::UtcNow.AddSeconds(40)
+    do {
+        $candidate = Get-ServiceHeartbeat
+        $ownedPids = @((Get-ManagedProcesses) | ForEach-Object ProcessId)
+        $mainState = (Get-ServiceTask $spec.MainTask).State
+        $changed = $candidate -and $candidate.ProcessId -gt 0 -and $candidate.ProcessId -notin $oldPids
+        $owned = $candidate -and $candidate.ProcessId -in $ownedPids
+        $fresh = $candidate -and $candidate.Timestamp -ge $restartEpoch
+        if ($mainState -eq 'Running' -and $changed -and $owned -and $fresh) {
+            if (-not $watchdogStarted) {
+                Start-ServiceTask $spec.WatchdogTask
+                $watchdogStarted = $true
+            }
+            if ((Get-ServiceTask $spec.WatchdogTask).State -eq 'Running') {
+                $newHeartbeat = $candidate
+                break
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (-not $newHeartbeat) {
+        $watchdogState = (Get-ServiceTask $spec.WatchdogTask).State
+        throw "Restart not confirmed (main=$mainState, watchdog=$watchdogState, workers=$($ownedPids.Count), changed=$changed, owned=$owned, fresh=$fresh)."
+    }
+
+    [pscustomobject]@{
+        ok = $true
+        serviceId = $ServiceId
+        stoppedPids = @($oldProcesses | ForEach-Object ProcessId)
+        startedMainTask = $spec.MainTask
+        startedWatchdogTask = $spec.WatchdogTask
+        verifiedPid = $newHeartbeat.ProcessId
+        heartbeatTimestamp = $newHeartbeat.Timestamp
+    } | ConvertTo-Json -Compress
 } finally {
     # A failed restart must not accidentally leave recovery disabled.
-    if (-not $watchdogStarted) {
-        Start-ScheduledTask -TaskName $spec.WatchdogTask.TrimStart('\') -ErrorAction SilentlyContinue
+    if (-not $newHeartbeat) {
+        try { Start-ServiceTask $spec.WatchdogTask }
+        catch { [Console]::Error.WriteLine('Could not restore the watchdog. Check Task Scheduler.') }
     }
 }

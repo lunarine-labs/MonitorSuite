@@ -77,6 +77,11 @@ test("an unconfirmed event broadcast is retried and request boundaries hold", as
   const code = bundled.outputFiles[0].text + `
     export class FixtureHub extends RecipientHub {
       async fetch(request) {
+        if (request.headers.get('x-persisted-event') === 'disconnected' &&
+            !(await this.ctx.storage.get('disconnected-once'))) {
+          await this.ctx.storage.put('disconnected-once', true);
+          throw new Error('fixture disconnected');
+        }
         if (request.headers.get('x-persisted-event') &&
             !(await this.ctx.storage.get('failed-once'))) {
           await this.ctx.storage.put('failed-once', true);
@@ -108,13 +113,26 @@ test("an unconfirmed event broadcast is retried and request boundaries hold", as
     });
     const event = { id: 'retry-fixture', type: 'test', source: 'fixture',
       title: 'Retry', occurredAt: new Date().toISOString() };
-    assert.equal((await post('/v1/events', event)).status, 503);
+    const unavailable = await post('/v1/events', event);
+    assert.equal(unavailable.status, 503);
+    assert.deepEqual(await unavailable.json(), { error: 'broadcast_unavailable' });
     assert.equal((await db.prepare('SELECT broadcast_at FROM events').first()).broadcast_at, null);
     assert.equal((await post('/v1/events', event)).status, 200);
     const delivered = (await db.prepare('SELECT broadcast_at FROM events').first()).broadcast_at;
     assert.ok(delivered);
     assert.equal((await post('/v1/events', event)).status, 200);
     assert.equal((await db.prepare('SELECT broadcast_at FROM events').first()).broadcast_at, delivered);
+    const disconnected = { ...event, id: 'disconnected' };
+    const interrupted = await post('/v1/events', disconnected);
+    assert.equal(interrupted.status, 503);
+    assert.deepEqual(await interrupted.json(), { error: 'broadcast_unavailable' });
+    const retry = await post('/v1/events', disconnected);
+    assert.equal(retry.status, 200);
+    assert.ok((await retry.json()).duplicate);
+    const stored = await db.prepare("SELECT broadcast_at FROM events WHERE id = 'disconnected'").all();
+    assert.equal(stored.results.length, 1);
+    assert.ok(stored.results[0].broadcast_at);
+
     assert.equal((await post('/v1/events', { ...event, payload: { x: 'x'.repeat(65536) } })).status, 413);
     assert.equal((await post('/v1/devices/%ZZ/heartbeat', {})).status, 400);
   } finally { await mf.dispose(); }

@@ -60,6 +60,41 @@ export const loadRoomSoundFile = (key: string) => soundFile(key);
 
 type SoundNotice = { soundKey?: string };
 
+async function decodable(file: Blob) {
+  const audio = new Audio();
+  const url = URL.createObjectURL(file);
+  try {
+    return await new Promise<boolean>(resolve => {
+      const timeout = window.setTimeout(() => resolve(false), 10000);
+      const done = (ok: boolean) => { window.clearTimeout(timeout); resolve(ok); };
+      audio.oncanplay = () => done(true);
+      audio.onerror = () => done(false);
+      audio.preload = "auto";
+      audio.src = url;
+    });
+  } finally {
+    audio.oncanplay = audio.onerror = null;
+    audio.removeAttribute("src");
+    audio.load();
+    URL.revokeObjectURL(url);
+  }
+}
+
+export function RoomSoundStatus() {
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    let timer = 0;
+    function update(event: Event) {
+      setMessage((event as CustomEvent<string>).detail);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setMessage(""), 7500);
+    }
+    window.addEventListener("room-sound-warning", update);
+    return () => { window.clearTimeout(timer); window.removeEventListener("room-sound-warning", update); };
+  }, []);
+  return message ? <div className="ack-sync-status" role="status">{message}</div> : null;
+}
+
 export function useRoomNoticeAudio(
   audioRef: RefObject<HTMLAudioElement | null>,
   queueRef: RefObject<SoundNotice[]>,
@@ -95,8 +130,29 @@ export function useRoomNoticeAudio(
     try {
       await audio.play();
       if (request === requestRef.current) onPlayback?.(true);
-    } catch {
-      if (request === requestRef.current) onPlayback?.(false);
+    } catch (error) {
+      if (request !== requestRef.current) return;
+      const name = (error as Error).name;
+      if (blob && name === "NotSupportedError") {
+        URL.revokeObjectURL(objectUrlRef.current);
+        objectUrlRef.current = "";
+        audio.src = DEFAULT_NOTIFICATION_SOUND;
+        try {
+          await audio.play();
+          if (request !== requestRef.current) return;
+          onPlayback?.(true);
+          window.dispatchEvent(new CustomEvent("room-sound-warning", { detail: "自定义音频无法播放，已使用默认提醒音" }));
+          return;
+        } catch (fallback) {
+          if (request !== requestRef.current) return;
+          error = fallback;
+        }
+      }
+      onPlayback?.(false);
+      if ((error as Error).name !== "AbortError") {
+        const detail = (error as Error).name === "NotAllowedError" ? "请先点击页面，允许播放提醒音" : "提醒音播放失败，请检查音频设置";
+        window.dispatchEvent(new CustomEvent("room-sound-warning", { detail }));
+      }
     }
   }, [audioRef, queueRef, volume, onPlayback]);
 
@@ -155,7 +211,14 @@ function RoomSoundEditor({ soundKey }: { soundKey: string }) {
       setMessage("请选择不超过50MB的音频文件"); return;
     }
     setBusy(true); stop();
-    try { await soundFile(soundKey, file); save({ ...preference, fileName: file.name }); }
+    try {
+      if (!file.size || !await decodable(file)) {
+        setMessage("无法解码这个音频文件，请尝试 MP3 或 WAV 格式");
+        return;
+      }
+      await soundFile(soundKey, file);
+      save({ ...preference, fileName: file.name });
+    }
     catch { setMessage("保存失败，请检查浏览器存储空间或隐私设置"); }
     finally { setBusy(false); }
   };

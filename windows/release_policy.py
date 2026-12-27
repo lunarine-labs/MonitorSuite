@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[1]
 MANIFESTS = ("windows/community-source.txt", "windows/windows-release.txt")
 REQUIRED = {
-    "LICENSE", "NOTICE.md", "README.md", "README.en.md", "RELEASE.md",
+    "LICENSE", "LICENSE-MIT.txt", "NOTICE.md", "README.md", "README.en.md", "RELEASE.md",
     "Start-MonitorSuite.cmd", "Install-MonitorSuite.cmd", "Stop-MonitorSuite.cmd",
     "Check-Status.cmd", "Uninstall-MonitorSuite.cmd", "Login-Bilibili.cmd",
     "windows/MonitorSuite.ps1", "windows/Run-Task.ps1",
@@ -28,6 +28,9 @@ REQUIRED = {
     "apps/twitch-live/twitch_monitor.py", "apps/twitch-live/twitch_watchdog.py",
     "apps/twitch-live/config.example.json", "shared/robin_control_agent.py",
     "shared/check-recording-idle.ps1", "tools/login_bilibili_qr.py",
+    "shared/community-tasks.ps1", "shared/media_runtime.py", "dashboard/app/signal-sync.ts",
+    "apps/douyin-recorder/LICENSE", "apps/douyin-recorder/src/javascript/LICENSE-CryptoJS.txt",
+    "dashboard/public/fonts/OFL-VT323.txt", "dashboard/public/fonts/OFL-GreatVibes.txt",
     "extensions/edge-live-guard/install.ps1", "extensions/edge-live-guard/native_host.py",
     "extensions/edge-live-guard/native-host.cmd",
 } | {f"apps/{app}/requirements.txt" for app in ("bili-dynamic", "bili-live", "douyin-recorder", "twitch-live")}
@@ -120,6 +123,18 @@ def scan(name, data):
         raise ValueError(f"{name}: {', '.join(findings)}")
 
 
+def check_windows_path(name):
+    # Windows extraction is case-insensitive. Match the exclusions the same way.
+    name = name.casefold()
+    path = checked_path(name)
+    if (name.startswith(("services/", ".github/"))
+            or name in {"tools/run_offline_tests.py", "windows/build_release.py", "windows/release_policy.py"}
+            or name in {"apps/douyin-recorder/demo.py", "apps/douyin-recorder/index.html"}
+            or {"test", "tests", "fixtures", "examples"}.intersection(path.parts)
+            or path.name.startswith(("test_", "test-")) or ".test." in path.name):
+        raise ValueError(f"Windows manifest includes a repository-only file: {name}")
+
+
 def inventory():
     """Return policy-checked files from the current committed tree."""
     archive_bytes = subprocess.check_output(["git", "archive", "--format=tar", "HEAD"], cwd=ROOT)
@@ -141,8 +156,8 @@ def inventory():
     if not set(windows).issubset(public) or not REQUIRED.issubset(windows):
         raise ValueError(f"invalid Windows manifest: missing={sorted(REQUIRED - set(windows))}, "
                          f"unapproved={sorted(set(windows) - set(public))}")
-    if any(name.startswith(("services/robin-relay/", ".github/")) for name in windows):
-        raise ValueError("Windows manifest includes repository-only files")
+    for name in windows:
+        check_windows_path(name)
     if json.loads(files["dashboard/.openai/hosting.json"]) != {"d1": None, "r2": None}:
         raise ValueError("Community Dashboard hosting bindings must be unset")
     for name, data in files.items():

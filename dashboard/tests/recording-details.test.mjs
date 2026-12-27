@@ -31,3 +31,41 @@ test("recording details distinguishes disabled capture and resolves finalized fi
     await assert.rejects(recordingDetails(services, "../../config"), /不支持/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("resolve completed sessions including legacy and repaired labels, separate missing output from raw", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "recording-path-"));
+  try {
+    const folder = path.join(root, "recording_sessions");
+    await mkdir(folder);
+    const configPath = path.join(root, "config.ini");
+    const healthPath = path.join(root, "health.json");
+    await writeFile(configPath, "");
+    await writeFile(healthPath, "{}");
+    const job = { id: "one", status: "completed", output_pattern: path.join(root, "lab_%03d.ts"),
+      package_requested: true, created_at: 1, updated_at: 2 };
+    const check = async () => {
+      await writeFile(path.join(folder, "one.json"), JSON.stringify(job));
+      return (await recordingDetails({ douyin_live: { configPath, healthPath } }, "douyin_live")).sessions[0];
+    };
+    const raw = path.join(root, "lab_000.ts");
+    await writeFile(raw, "raw");
+    for (const suffix of ["本段已打包_弹幕版", "缺段_可用片段01", "本段已打包.partial"]) {
+      await writeFile(path.join(root, "lab_" + suffix + ".mp4"), "skip");
+    }
+    assert.equal((await check()).outputMissing, true);
+    assert.deepEqual((await check()).files, [raw]);
+    for (const suffix of ["本段已打包", "异常中断_本段已打包", "本段已打包_尾部恢复_最多裁去5秒"]) {
+      const output = path.join(root, "lab_name_" + suffix + ".mp4");
+      await writeFile(output, "media");
+      assert.deepEqual((await check()).files, [output]);
+      await rm(output);
+    }
+    job.output_path = path.join(root, "renamed.mp4");
+    await writeFile(job.output_path, "media");
+    await writeFile(path.join(root, "lab_完整.mp4"), "old");
+    assert.deepEqual((await check()).files, [job.output_path]);
+    await rm(job.output_path);
+    assert.equal((await check()).outputMissing, true);
+    assert.deepEqual((await check()).files, [raw]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

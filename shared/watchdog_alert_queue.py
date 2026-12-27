@@ -1,7 +1,7 @@
 """Bounded hot queue plus a durable, coalescing overflow spool.
 
 No credentials are stored here. The watchdog retains its current sender and
-backoff. Only delivery-confirmed alerts may disappear from either queue.
+backoff. Entries are retired only after delivery or explicit recovery of the same fault.
 """
 import sqlite3
 import time
@@ -71,3 +71,24 @@ def refill_alerts(state, path, save, limit=20):
         state['alert_overflow_pending'] = conn.execute('SELECT COUNT(*) FROM alerts').fetchone()[0]
     if consumed:
         save(state)
+
+
+def discard_alerts(state, keys, path, save) -> int:
+    """Remove obsolete pending/overflow alerts whose fault condition has already cleared."""
+    targets = {str(k) for k in keys if k}
+    if not targets:
+        return 0
+    pending = state.setdefault('pending_alerts', [])
+    kept = [item for item in pending if str(item.get('key') or '') not in targets]
+    removed = len(pending) - len(kept)
+    overflow_removed = 0
+    if Path(path).exists():
+        with _connect(path) as conn:
+            placeholders = ','.join('?' for _ in targets)
+            cur = conn.execute(f'DELETE FROM alerts WHERE key IN ({placeholders})', tuple(targets))
+            overflow_removed = max(0, cur.rowcount)
+            state['alert_overflow_pending'] = conn.execute('SELECT COUNT(*) FROM alerts').fetchone()[0]
+    if removed or overflow_removed:
+        state['pending_alerts'] = kept
+        save(state)
+    return removed + overflow_removed

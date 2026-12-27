@@ -21,6 +21,43 @@ def file_signature(path):
     return [stat.st_size, stat.st_mtime_ns]
 
 
+def package_metadata(result):
+    """Only paths returned by a successful, verified media finalizer qualify."""
+    if not isinstance(result, (str, Path)):
+        return {}
+    output = Path(result)
+    signature = file_signature(output)
+    if not output.is_file() or output.is_symlink() or signature[0] <= 0:
+        raise OSError('验收后成品不可用，保留原始分段')
+    return dict(output_path=str(output), output_signature=signature,
+                output_bytes=signature[0], output_role='package',
+                tail_recovered=output.stem.endswith(('_尾部恢复', '_尾部恢复_最多裁去5秒')))
+
+
+def cleanup_verified_sources(job):
+    """Match both sides of a completed package before honoring delete_origin."""
+    if (job.get('retain_source') or not job.get('delete_origin') or not job.get('package_requested')
+            or job.get('save_type') != 'TS' or job.get('status') != 'completed'):
+        return
+    originals = job.get('_cleanup_inputs')
+    if not originals or not job.get('output_path') or not job.get('output_signature'):
+        return
+    output = Path(job['output_path'])
+    sources = output_files(job['output_pattern'])
+    if output.suffix.lower() != '.mp4' or {str(p) for p in sources} != set(originals):
+        raise OSError('分段集发生变化，已取消清理')
+
+    def unchanged(path, signature):
+        return path.is_file() and not path.is_symlink() and signature[0] > 0 and file_signature(path) == signature
+
+    if not all(p.suffix.lower() == '.ts' and unchanged(p, originals[str(p)]) for p in sources):
+        raise OSError('分段发生变化，已取消清理')
+    for path in sources:
+        if not unchanged(output, job['output_signature']) or not unchanged(path, originals[str(path)]):
+            raise OSError('成品或分段发生变化，已停止清理')
+        path.unlink()
+
+
 def prepared_output(source, entry):
     """Reuse only the exact input/output pair previously accepted by media QA."""
     try:
@@ -183,11 +220,19 @@ class RecordingSessions:
                 if not can_finalize(job):
                     continue  # Low disk is not a failed attempt; wait for space.
                 job = self.update(job['id'], status='processing', attempts=job.get('attempts', 0) + 1)
-                if not finalize(job):
+                # Capture exactly which closed files entered this attempt. Never
+                # let cleanup discover and delete new segments after publication.
+                originals = {}
+                if (job.get('delete_origin') and job.get('package_requested')
+                        and job.get('save_type') == 'TS' and not job.get('retain_source')):
+                    originals = {str(path): file_signature(path) for path in output_files(job['output_pattern'])}
+                result = finalize(job)
+                if not result:
                     raise RuntimeError('媒体验收或打包失败，原始文件保留')
                 # Persist completion BEFORE removing anything. Reboot during
                 # cleanup may leave redundant raw files, never a lost recording.
-                self.update(job['id'], status='completed', last_error='')
+                metadata = package_metadata(result)
+                job = self.update(job['id'], status='completed', last_error='', completed_at=time.time(), **metadata)
             except Exception as exc:
                 attempts = job.get('attempts', 0)
                 job = self.update(job['id'], status='pending' if attempts < 6 else 'failed',
@@ -198,7 +243,7 @@ class RecordingSessions:
                 self._notify_failure(job)
                 continue
             try:
-                cleanup(job)
+                cleanup(dict(job, _cleanup_inputs=originals))
             except OSError as exc:
                 self.warn(f'录制已完成，清理原始分段失败（保留文件）: {exc}')
 

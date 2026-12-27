@@ -50,3 +50,43 @@ test("timeline store updates delivery trace without adding a duplicate event", a
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("only unacknowledged signals replay after restart even if phone won the race", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "timeline-ack-"));
+  try {
+    const store = await new TimelineStore(path.join(root, "timeline.json")).init();
+    const live = id => ({ id: "local-" + id, relayEventId: "phone-" + id, type: "live_start" });
+    await store.apply({ events: [live("old")] });
+    const early = { eventId: "phone-C", source: "app" };
+    await store.apply({ ack: early });
+    const { signals } = await store.apply({ notify: true, events: [live("A"), live("B"), live("C")] });
+    assert.deepEqual(signals.map(x => x.id), ["local-A", "local-B"]);
+    await store.apply({ ack: { eventId: "phone-A", source: "app" } });
+    const restored = await new TimelineStore(store.filePath).init();
+    assert.deepEqual(restored.unread().map(x => x.id), ["local-B"]);
+    const through = restored.unread()[0].receivedAt;
+    await restored.apply({ ack: { eventId: "*", source: "website", occurredAt: through } });
+    assert.deepEqual(restored.unread(), []);
+    assert.equal(restored.list().length, 4);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("recovery retires a stale status but leaves other warnings and live events pending beyond the history window", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "timeline-status-"));
+  try {
+    const store = await new TimelineStore(path.join(root, "timeline.json")).init();
+    const status = (sourceId, type) => ({ type, sourceId, id: "status:" + sourceId + ":" + type + ":1", timestamp: "2024" });
+    const warning = status("dy", "warning");
+    const media = { type: "warning", sourceId: "bl", id: "rec-error", timestamp: "2024" };
+    const live = { type: "live_start", sourceId: "bl", id: "start", timestamp: "2024" };
+    await store.apply({ notify: true, events: [status("bl", "warning"), warning, media, live] });
+    await store.apply({ notify: true, events: [status("bl", "recovery")] });
+    assert.equal(store.list().length, 5);
+    await store.apply({ events: Array.from({ length: 5000 }, (_, n) => ({ id: "later" + n, timestamp: "2025" })) });
+    const restored = await new TimelineStore(store.filePath).init();
+    assert.deepEqual(restored.unread().map(row => row.id), [warning.id, media.id, live.id]);
+    await restored.apply({ ack: { source: "website", eventId: "*", occurredAt: new Date().toISOString() } });
+    assert.equal(restored.list().length, 5000);
+    assert.equal(restored.unread().length, 0);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

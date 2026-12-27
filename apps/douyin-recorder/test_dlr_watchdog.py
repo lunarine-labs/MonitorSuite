@@ -209,6 +209,65 @@ class WatchdogTests(unittest.TestCase):
         self.assertNotIn("Traceback", text)
         self.assertNotIn("heartbeat", text.lower())
 
+    def test_healthy_check_discards_stale_fault_alerts_but_keeps_other_alerts(self):
+        now = time.time()
+        state = watchdog.default_state()
+        state["pending_alerts"] = [
+            {"key": "repeated_failures", "text": "old fail", "created_at": now - 7200, "attempts": 5, "next_attempt": now + 3600},
+            {"key": "monitor_stale", "text": "old stale", "created_at": now - 3600, "attempts": 2, "next_attempt": now + 1800},
+            {"key": "recovered_123", "text": "recovered", "created_at": now - 600, "attempts": 1, "next_attempt": now + 60},
+            {"key": "disk_low", "text": "disk low", "created_at": now - 600, "attempts": 1, "next_attempt": now + 60},
+        ]
+        watchdog.save_state(state)
+
+        health = {
+            **self.lease,
+            "last_heartbeat_ts": now,
+            "last_cycle_ts": now,
+            "last_monitor_success_ts": now,
+            "consecutive_cycle_failures": 0,
+            "consecutive_monitor_failures": 0,
+            "monitoring_count": 1,
+            "disk_free_gb": 100,
+            "disk_limit_gb": 1,
+        }
+        watchdog._main_seen_at = now - 300
+        with (
+            mock.patch.object(watchdog, "is_main_running", return_value=True),
+            mock.patch.object(watchdog, "read_health", return_value=health),
+        ):
+            self.assertFalse(watchdog.check_once(do_restart=True))
+
+        saved = json.loads(self.state_file.read_text(encoding="utf-8"))
+        keys = [item["key"] for item in saved["pending_alerts"]]
+        self.assertEqual(keys, ["recovered_123"])
+
+    def test_repeated_fault_waits_for_due_time_and_resolves(self):
+        now = time.time()
+        health = dict(self.lease, last_cycle_ts=now, last_monitor_success_ts=now, monitoring_count=2,
+                      last_heartbeat_ts=now, room_probes={'a': {'stale': True}, 'b': {'last_media_ts': now}})
+        watchdog._main_seen_at = now - 300
+        with (mock.patch.object(watchdog, 'is_main_running', return_value=True),
+              mock.patch.object(watchdog, 'read_health', return_value=health),
+              mock.patch.object(watchdog, 'start_main') as start,
+              mock.patch.object(watchdog, 'send_feishu', return_value=False) as send):
+            watchdog.check_once()
+            watchdog.check_once()
+            send.assert_called_once()
+            state = watchdog.load_state()
+            self.assertEqual(state['pending_alerts'][0]['attempts'], 1)
+            state['pending_alerts'][0]['next_attempt'] = 0
+            watchdog.save_state(state)
+            watchdog._resume_grace_until = now + 60
+            watchdog.check_once()
+            send.assert_called_once()
+            watchdog._resume_grace_until = 0
+            health['room_probes']['a'] = dict(stale=False, last_success_ts=now)
+            watchdog.check_once()
+            send.assert_called_once()
+            self.assertFalse(watchdog.load_state()['pending_alerts'])
+            start.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

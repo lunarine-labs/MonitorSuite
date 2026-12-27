@@ -254,3 +254,15 @@ def test_http_412_is_risk_control_not_cookie_expired():
     session.get.return_value = response
     with pytest.raises(watch.RiskControlError):
         watch.http_get("https://example.invalid", {}, {}, {}, 1, {}, session=session)
+
+def test_receipt_precedes_throttle_for_next_send(monkeypatch):
+    notifier = watch.FeishuNotifier({"feishu": {"webhook": "https://example.invalid"},
+                                     "push": {"throttle_seconds": 12}})
+    actions = []
+    monkeypatch.setattr(notifier, "send_payload", lambda payload: actions.append("sent"))
+    monkeypatch.setattr(watch.time, "monotonic", lambda: 10.)
+    monkeypatch.setattr(watch.time, "sleep", lambda delay: actions.append(delay))
+    assert notifier.send("first", ["one"])
+    actions.append("receipt")
+    assert notifier.send("next", ["two"])
+    assert actions == ["sent", "receipt", 12., "sent"]

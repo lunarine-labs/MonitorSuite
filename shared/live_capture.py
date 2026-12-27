@@ -65,14 +65,20 @@ class LiveTrace:
                                         ensure_ascii=False, allow_nan=False))
 
 
-def watch_muxed_media(pipe, trace, event, attempt, *, ready=None):
+def watch_muxed_media(pipe, trace, event, attempt, *, ready=None, progress=None):
     """Record first advancing output timestamp, drain the pipe until exit."""
     def read():
         seen = False
         try:
             for line in pipe:
                 key, _, value = line.strip().partition(b'=')
-                if not seen and key == b'out_time_us' and value.isdigit() and int(value) > 0:
+                if key == b'out_time_us' and value.isdigit() and int(value) > 0:
+                    if progress is not None and int(value) > progress.get("media_us", 0):
+                        now = time.time()
+                        progress.setdefault("first_media_ts", now)
+                        progress.update(media_us=int(value), last_media_ts=now)
+                    if seen:
+                        continue
                     seen = True
                     if ready is not None:
                         ready.set()

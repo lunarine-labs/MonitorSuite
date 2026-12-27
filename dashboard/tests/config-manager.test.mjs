@@ -67,6 +67,22 @@ test("concurrent previews from one revision commit at most one change", async ()
   }
 });
 
+test("outside edit while backup is written wins over a stale preview", async () => {
+  const item = await fixture();
+  try {
+    const preview = await item.manager.previewChange({ serviceId: "bili_live", action: "add", target: { roomId: 51 } });
+    const original = item.manager.createBackup.bind(item.manager);
+    const edit = JSON.stringify({ rooms: [333] });
+    item.manager.createBackup = async (...args) => {
+      const result = await original(...args);
+      await writeFile(item.paths.livePath, edit);
+      return result;
+    };
+    await assert.rejects(item.manager.applyPreview(preview.token), /其他程序修改/);
+    assert.equal(await readFile(item.paths.livePath, "utf8"), edit);
+  } finally { await rm(item.root, { recursive: true, force: true }); }
+});
+
 test("adds targets only after preview and writes a restorable backup", async () => {
   const item = await fixture();
   try {

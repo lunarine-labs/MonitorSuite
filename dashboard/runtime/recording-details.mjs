@@ -44,6 +44,9 @@ export async function recordingDetails(services, id) {
     if (!job) return null;
     const pattern = job.output_pattern;
     let files = [];
+    let sources = [];
+    const expectsOutput = douyin ? job.status === "completed" && job.package_requested :
+      ["completed", "partial"].includes(job.package?.status);
     if (douyin && pattern) {
       const base = path.basename(pattern);
       const prefix = base.split("%")[0];
@@ -53,24 +56,37 @@ export async function recordingDetails(services, id) {
         ? name.startsWith(prefix) && name.endsWith(suffix) && /^\d+$/.test(name.slice(prefix.length, -suffix.length))
         : name === base).map(name => path.join(path.dirname(pattern), name));
       // Only a completed session can advertise a finalized MP4.
-      if (job.status === "completed" && job.package_requested) {
-        files = names.filter(name => name.startsWith(prefix) && name.endsWith("_完整.mp4"))
-          .map(name => path.join(path.dirname(pattern), name));
+      if (expectsOutput) {
+        sources = files;
+        const stem = path.parse(base).name;
+        const legacy = names.filter(name => base.includes("%")
+          ? name.startsWith(prefix) && /_(?:完整|(?:异常中断_)?本段已打包)(?:_尾部恢复_最多裁去5秒)?\.mp4$/u.test(name)
+          : name === stem + ".mp4" || name === stem + "_尾部恢复.mp4");
+        files = job.output_path ? [job.output_path] : legacy.map(name => path.join(path.dirname(pattern), name));
       }
-    } else files = job.package?.output_path ? [job.package.output_path] : (job.segments || []).map(item => item.path);
-    const existing = (await Promise.all(files.map(async filePath => {
-      try { const info = await stat(filePath); return { path: filePath, bytes: info.size, modified: info.mtimeMs }; }
-      catch { return null; }
+    } else {
+      sources = (job.segments || []).map(item => item.path).filter(Boolean);
+      files = job.package?.output_path ? [job.package.output_path] : expectsOutput ? [] : sources;
+    }
+    const present = async paths => (await Promise.all(paths.map(async filePath => {
+      try {
+        const info = await stat(filePath);
+        return info.isFile() && info.size > 0 ? { path: filePath, bytes: info.size, modified: info.mtimeMs } : null;
+      } catch { return null; }
     }))).filter(Boolean);
+    let existing = await present(files);
+    const outputMissing = Boolean(expectsOutput && !existing.length);
+    if (outputMissing) existing = await present(sources);
     return {
       id: job.id || job.session_id,
       name: job.anchor_name || job.streamer_name || String(job.room_id || "直播"),
       title: job.title || "",
+      outputMissing,
       status: !douyin && ["completed", "partial"].includes(job.package?.status) ? job.package.status : job.status,
       packageStatus: douyin ? (job.package_requested ? job.status : "") : job.package?.status || "",
       error: job.last_error || job.package?.error || "",
       startedAt: douyin ? new Date(job.created_at * 1000).toISOString() : job.started_at,
-      endedAt: douyin ? (job.status === "recording" ? null : new Date(job.updated_at * 1000).toISOString()) : job.ended_at,
+      endedAt: douyin ? (job.status === "recording" ? null : new Date((job.completed_at || job.updated_at) * 1000).toISOString()) : job.ended_at,
       bytes: existing.reduce((sum, item) => sum + item.bytes, 0),
       files: existing.map(item => item.path),
       lastWrite: existing.length ? Math.max(...existing.map(item => item.modified)) : null,

@@ -190,6 +190,53 @@ function Start-AllowlistedTasks {
     return $ok
 }
 
+# Heartbeats prove process activity. Evaluate target failures separately so a
+# successful room cannot mask another one, or trigger a needless task repair.
+function Get-TargetWarnings([string]$service, $state, [double]$staleSeconds) {
+    if ($null -eq $state) { return }
+    if ($service -eq 'bili_dynamic') {
+        $failed = @($state.targets.PSObject.Properties | Where-Object { $_ -and $_.Value.ok -ne $true })
+        $limited = @($failed | Where-Object { $_.Value.error_type -eq 'risk_control' })
+        if ($limited.Count) {
+            $detail = '平台风控影响 {0} 个动态目标' -f $limited.Count
+            if ($state.login_state.ok -eq $true -and -not $state.auth_failed) { $detail += '，登录检查正常' }
+            $detail
+        }
+        $other = [math]::Max([int]$state.fetch_failures, $failed.Count) - $limited.Count
+        if ($other -gt 0) { '动态抓取失败 {0} 个目标' -f $other }
+        return
+    }
+    if ($service -eq 'bili_live') {
+        if ($state.recording_disk.blocked) { '磁盘空间不足，录像暂停' }
+        elseif ($state.recording_disk.low) { '剩余空间可能不足以完成录制和打包' }
+        $roomIds = @($state.rooms | Where-Object { $_ } | ForEach-Object { [string]$_ })
+        $items = @($state.room_states.PSObject.Properties | Where-Object { $_ })
+        if ($roomIds.Count -and ($items.Count -ne $roomIds.Count -or @($roomIds | Where-Object { $_ -notin $items.Name }).Count)) {
+            '缺少部分直播间状态'
+        }
+        foreach ($item in $items) {
+            $room = $item.Value
+            if ($room.status -notin @('LIVE','ROUND','NOT_LIVE')) { '房间检测异常 {0}' -f $item.Name }
+            elseif ($room.checked_at_ts -and (Get-AgeFromEpoch $room.checked_at_ts) -gt $staleSeconds) {
+                '房间长时间未更新 {0}' -f $item.Name
+            }
+        }
+        return
+    }
+    if ($service -eq 'douyin_live' -and $null -ne $state.room_probes) {
+        $items = @($state.room_probes.PSObject.Properties | Where-Object { $_ })
+        if ($items.Count -ne [int]$state.monitoring_count) { '缺少部分房间的探测状态' }
+        foreach ($item in $items) {
+            $probe = $item.Value
+            $last = [math]::Max([double]$probe.started_at, [math]::Max([double]$probe.last_media_ts, [double]$probe.last_success_ts))
+            if ($probe.stale -or [int]$probe.failures -ge 5 -or $last -le 0 -or (Get-AgeFromEpoch $last) -gt $staleSeconds) {
+                '房间检测异常或长时间未更新'
+                break
+            }
+        }
+    }
+}
+
 function Test-BiliDynamic {
     $base = (Join-Path $suiteRoot 'apps\bili-dynamic')
     $hbPath = Join-Path $base 'data\heartbeat.txt'
@@ -275,6 +322,10 @@ function Test-BiliDynamic {
 
     $hbOk = ($hbAge -ge 0) -and ($hbAge -le $stale)
     $businessWarn = $false
+    foreach ($note in (Get-TargetWarnings 'bili_dynamic' $health $businessStale)) {
+        $businessWarn = $true
+        $notes.Add($note) | Out-Null
+    }
     if ($successAge -gt $businessStale) {
         $businessWarn = $true
         $notes.Add(('成功抓取已超时 {0}' -f (Format-Age $successAge))) | Out-Null
@@ -394,6 +445,10 @@ function Test-BiliLive {
 
     $hbOk = ($hbAge -ge 0) -and ($hbAge -le $stale)
     $businessWarn = $false
+    foreach ($note in (Get-TargetWarnings 'bili_live' $hb $stale)) {
+        $businessWarn = $true
+        $notes.Add($note) | Out-Null
+    }
     if ($statusText -and ($unhealthyStatuses -contains $statusText)) {
         $businessWarn = $true
     }
@@ -515,6 +570,10 @@ function Test-DouyinLive {
 
     $hbOk = ($hbAge -ge 0) -and ($hbAge -le $stale)
     $businessWarn = $false
+    foreach ($note in (Get-TargetWarnings 'douyin_live' $health $businessStale)) {
+        $businessWarn = $true
+        $notes.Add($note) | Out-Null
+    }
     if (-not $generationMatches) {
         $businessWarn = $true
         $notes.Add('健康文件与主进程租约不匹配') | Out-Null

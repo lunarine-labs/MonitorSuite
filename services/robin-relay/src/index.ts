@@ -113,12 +113,19 @@ function hub(env: WorkerEnv, recipientId: string): DurableObjectStub {
 }
 
 async function broadcast(env: WorkerEnv, recipientId: string, event: StoredEvent, persisted = false): Promise<void> {
-  const response = await hub(env, recipientId).fetch("https://hub.internal/broadcast", {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(persisted ? { "x-persisted-event": event.id } : {}) },
-    body: JSON.stringify(event),
-  });
-  if (!response.ok) throw new Error("broadcast_unavailable");
+  // A disconnected hub can reject fetch before it returns an HTTP response.
+  // The event is already durable. Clients must retry with the same event ID.
+  try {
+    const response = await hub(env, recipientId).fetch("https://hub.internal/broadcast", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(persisted ? { "x-persisted-event": event.id } : {}) },
+      body: JSON.stringify(event),
+    });
+    if (response.ok) return;
+  } catch {
+    // Both failures use the same retryable, non-sensitive response.
+  }
+  throw new Error("broadcast_unavailable");
 }
 
 async function broadcastMessage(env: WorkerEnv, recipientId: string, message: unknown): Promise<void> {

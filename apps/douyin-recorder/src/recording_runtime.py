@@ -129,6 +129,45 @@ def room_key(url: str) -> str:
     return hashlib.sha1(str(url).strip().encode("utf-8")).hexdigest()[:16]
 
 
+class RoomProbes:
+    """Only configured rooms count. Writer progress substitutes for a blocked probe loop."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.targets = {}
+
+    def configure(self, urls):
+        keys = {room_key(url) for url in urls}
+        with self.lock:
+            self.targets = {key: self.targets.get(key) or dict(
+                started_at=time.time(), last_probe_ts=0, last_success_ts=0,
+                last_media_ts=0, failures=0) for key in keys}
+
+    def observe(self, url, success, media=False):
+        with self.lock:
+            item = self.targets.get(room_key(url))
+            if item is None:
+                return
+            now = time.time()
+            if media:
+                item['last_media_ts'] = now
+                return
+            item['last_probe_ts'] = now
+            if success:
+                item.update(last_success_ts=now, failures=0)
+            else:
+                item['failures'] += 1
+
+    def snapshot(self, stale_seconds=900):
+        with self.lock:
+            items = {key: dict(value) for key, value in self.targets.items()}
+        now = time.time()
+        for item in items.values():
+            reference = max(item['last_success_ts'], item['last_media_ts'], item['started_at'])
+            item['stale'] = (item['failures'] >= 5 or now - reference > stale_seconds)
+        return items
+
+
 class RoomEventStore:
     """Durable per-room live state and transition journal for the dashboard."""
 
@@ -264,6 +303,7 @@ class RoomEventStore:
             event = {
                 "id": f"douyin:{key}:{event_type}:{int(time.time() * 1000)}",
                 "type": event_type,
+                "relayEventId": current.get("live_event_id", ""),
                 "sourceId": "douyin_live",
                 "sourceName": f"抖音直播 · {name}",
                 "title": f"{name}{' 开播了' if current['active'] else ' 下播了'}",

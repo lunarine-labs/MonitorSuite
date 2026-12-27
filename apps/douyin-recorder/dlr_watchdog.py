@@ -17,7 +17,7 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parents[1]))
-from shared.watchdog_alert_queue import stage_alert, refill_alerts
+from shared.watchdog_alert_queue import stage_alert, refill_alerts, discard_alerts
 LOG_DIR = SCRIPT_DIR / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 CONFIG_INI = SCRIPT_DIR / "config" / "config.ini"
@@ -31,6 +31,9 @@ STATE_FILE = SCRIPT_DIR / "dlr_watchdog_state.json"
 DEFAULT_HEARTBEAT_STALE = 180
 DEFAULT_BUSINESS_STALE = 900
 DEFAULT_INTERVAL = 60
+STALE_ON_HEALTHY_ALERT_KEYS = frozenset({
+    "repeated_failures", "monitor_stale", "recovery_failed", "recovery_waiting_recording",
+})
 MAX_PENDING_ALERTS = 20
 MAX_RECOVERY_BACKOFF = 15 * 60
 
@@ -367,7 +370,7 @@ def queue_alert(text: str, key: str, cooldown=0) -> bool:
             return False
         if not save_state(state):
             return False
-    flush_pending_alerts(state, force=True)
+    flush_pending_alerts(state)
     return True
 
 
@@ -410,6 +413,34 @@ def clear_recovery_backoff(state: dict) -> None:
         state["recovery_failures"] = 0
         state["next_recovery_ts"] = 0
         save_state(state)
+
+
+def clear_stale_fault_alerts(state: dict, health=None) -> int:
+    resolved = set(STALE_ON_HEALTHY_ALERT_KEYS)
+    health = health or {}
+    try:
+        if float(health['disk_free_gb']) >= float(health['disk_limit_gb']) >= 0:
+            resolved.add('disk_low')
+    except (TypeError, ValueError, KeyError):
+        pass
+    probes = health.get('room_probes')
+    if isinstance(probes, dict) and len(probes) == health.get('monitoring_count'):
+        if all(isinstance(item, dict) and not item.get('stale') and (item.get('last_success_ts') or item.get('last_media_ts'))
+               for item in probes.values()):
+            resolved.add('room_probe_failed')
+    try:
+        removed = discard_alerts(
+            state,
+            resolved,
+            STATE_FILE.with_suffix(".overflow.sqlite3"),
+            save_state,
+        )
+    except Exception as error:
+        log.error("清理过期故障提醒失败，继续检查主程序: %s", type(error).__name__)
+        return 0
+    if removed:
+        log.info("主程序已恢复健康，撤销 %d 条过时的故障待发提醒", removed)
+    return removed
 
 
 def maybe_alert_disk(health: dict) -> None:
@@ -496,8 +527,19 @@ def check_once(do_restart=True, heartbeat_stale=DEFAULT_HEARTBEAT_STALE,
     )
     if healthy:
         _unverified_snapshot = ("", 0)
-        clear_recovery_backoff(load_state())
+        state = load_state()
+        clear_recovery_backoff(state)
+        clear_stale_fault_alerts(state, health)
+        probes = health.get("room_probes")
+        problems = [key for key, item in probes.items() if not isinstance(item, dict) or item.get("stale")] \
+            if isinstance(probes, dict) else []
+        if problems:
+            rooms = health.get('room_states') or {}
+            names = [(rooms.get(key) or {}).get('anchor_name') or key[:8] for key in problems]
+            queue_alert("抖音有房间连续探测失败或长时间未更新，请检查 " + "、".join(names)
+                        + "。其他房间继续监控。", "room_probe_failed", cooldown=3600)
         maybe_alert_disk(health)
+        flush_pending_alerts()
         return False
 
     if not running:
@@ -599,6 +641,7 @@ def check_once(do_restart=True, heartbeat_stale=DEFAULT_HEARTBEAT_STALE,
     state["recovery_failures"] = 0
     state["next_recovery_ts"] = 0
     save_state(state)
+    clear_stale_fault_alerts(state, new_health)
     if bootstrapping:
         log.info("抖音主任务随看门狗启动（累计第 %d 次）", state[count_key])
     else:
@@ -635,7 +678,6 @@ def main() -> int:
         while True:
             try:
                 update_resume_grace(last_cycle_ts, args.interval, args.stale)
-                flush_pending_alerts()
                 check_once(
                     do_restart=True, heartbeat_stale=args.stale,
                     business_stale=args.business_stale, startup=startup,

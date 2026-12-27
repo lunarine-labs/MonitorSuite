@@ -1,6 +1,7 @@
 "use client";
 import { apiUrl, requestJson } from "../monitor-api";
-import { subscribeMonitorEvents } from "../monitor-events";
+import { subscribeMonitorEvents, enqueueNotice, matchesAck, reconcileSignals, storageEstimate, type NotificationAck, type SignalIdentity } from "../monitor-events";
+import { signalNotice, useSignalSync } from "../signal-sync";
 
 // 【TEST 版 /v2】主页副本，用于预览四处设计补强：
 // ① 地球仪上移 hero ② 实时信号 ticker ③ 大数字墙 ④ 页脚人格化收尾。
@@ -25,7 +26,7 @@ import { WelcomeGate } from "../welcome-gate";
 import { AnnualRpg } from "../annual-rpg";
 import { AnnualFilm } from "../annual-film";
 import { hubBase, hubRequest } from "../hub/api";
-import { DEFAULT_NOTIFICATION_SOUND, roomSoundKey, useRoomNoticeAudio } from "../room-sound";
+import { DEFAULT_NOTIFICATION_SOUND, RoomSoundStatus, useRoomNoticeAudio } from "../room-sound";
 
 type Status = "OK" | "WARN" | "FAIL";
 
@@ -120,6 +121,8 @@ type TimelineEventType = "dynamic" | "live_start" | "live_end" | "warning" | "re
 
 type TimelineEvent = {
   id: string;
+  relayEventId?: string;
+  receivedAt?: string;
   type: TimelineEventType;
   sourceId: string;
   sourceName: string;
@@ -133,7 +136,7 @@ type TimelineEvent = {
 
 
 
-type Notice = {
+type Notice = SignalIdentity & {
   tone: "ok" | "live" | "error";
   text: string;
   action?: () => void;
@@ -244,7 +247,7 @@ function metricLabel(service: ServiceState) {
   }
   if (service.id === "bili_live") {
     return "房间 " + String(service.metrics.targets ?? 0) +
-      " · " + String(service.metrics.source_status ?? "UNKNOWN");
+      " · " + String(service.metrics.source_status ?? "UNKNOWN") + storageEstimate(service.metrics.recording_disk);
   }
   if (service.id === "twitch_live") {
     return "频道 " + String(service.metrics.targets ?? 0) +
@@ -451,7 +454,7 @@ export default function Home() {
     action?: () => void,
     meta?: Pick<Notice, "kind" | "soundKey">,
   ) => {
-    noticeQueueRef.current = [...noticeQueueRef.current, { tone, text, action, ...meta }].slice(-5);
+    noticeQueueRef.current = enqueueNotice<Notice>(noticeQueueRef.current, { tone, text, action, ...meta });
     setNotices(noticeQueueRef.current);
     void syncNoticeSound();
   }, [syncNoticeSound]);
@@ -462,23 +465,33 @@ export default function Home() {
     void syncNoticeSound();
   }, [syncNoticeSound]);
 
-  const clearSignalNotices = useCallback(() => {
-    noticeQueueRef.current = noticeQueueRef.current.filter((notice) => notice.kind !== "signal");
-    setNotices(noticeQueueRef.current);
+  const clearSignalNotices = useCallback((ack: NotificationAck) => {
+    const next = noticeQueueRef.current.filter(item => !matchesAck(item, ack));
+    if (next.length === noticeQueueRef.current.length) return;
+    noticeQueueRef.current = next;
+    setNotices(next);
     void syncNoticeSound();
   }, [syncNoticeSound]);
+
+  const { acknowledge, suppressed, failed: ackFailed } = useSignalSync(clearSignalNotices);
+  const receiveSignals = useCallback((rows: TimelineEvent[], snapshot = false) => {
+    const queue = reconcileSignals<Notice, TimelineEvent>(noticeQueueRef.current, rows,
+      snapshot, signalNotice, suppressed);
+    noticeQueueRef.current = queue;
+    setNotices(queue);
+    void syncNoticeSound();
+  }, [suppressed, syncNoticeSound]);
 
   const handleNoticeClick = useCallback(() => {
     const notice = notices[0];
     const action = notice?.action;
     if (notice?.kind === "signal") {
-      clearSignalNotices();
-      void requestJson("/api/notifications/acknowledge", { method: "POST", body: "{}" }).catch(() => {});
+      acknowledge();
     } else {
       dismissNotice();
     }
     action?.();
-  }, [clearSignalNotices, dismissNotice, notices]);
+  }, [acknowledge, dismissNotice, notices]);
 
   const acknowledgeAnnualReport = useCallback(async (year: number) => {
     await requestJson(`/api/annual-reports/${year}/acknowledge`, { method: "POST", body: "{}" });
@@ -538,19 +551,9 @@ export default function Home() {
       control: (control) => setState((current) => ({ ...current, control })),
       timeline: (next) => {
         setTimelineEvents((current) => [next, ...current.filter((item) => item.id !== next.id)]);
-        showNotice(
-          next.type === "warning" ? "error" : next.type === "live_start" ? "live" : "ok",
-          next.type === "warning"
-            ? `${next.sourceName}：${next.detail || "监控状态异常"}`
-            : next.title,
-          undefined,
-          {
-            kind: "signal",
-            soundKey: next.type === "live_start" || next.type === "live_end"
-              ? roomSoundKey(next.sourceId, next.url || "") : undefined,
-          },
-        );
+        receiveSignals([next]);
       },
+      snapshot: rows => receiveSignals(rows, true),
       timelineUpdate: (next) =>
         setTimelineEvents((current) => current.map((item) => item.id === next.id ? next : item)),
       acknowledge: clearSignalNotices,
@@ -562,7 +565,7 @@ export default function Home() {
       window.clearTimeout(initialLoad);
       disconnect();
     };
-  }, [acknowledgeAnnualReport, clearSignalNotices, loadAnnualReports, loadBackups, loadConfig, loadDiagnostics, loadState, loadTimeline, showNotice]);
+  }, [acknowledgeAnnualReport, clearSignalNotices, receiveSignals, loadAnnualReports, loadBackups, loadConfig, loadDiagnostics, loadState, loadTimeline, showNotice]);
 
   useEffect(() => {
     const migrationKey = "monitorsuite.live-activity.server-imported.v2";
@@ -1536,6 +1539,8 @@ export default function Home() {
         />
       )}
       <audio ref={notificationAudioRef} src={DEFAULT_NOTIFICATION_SOUND} loop preload="none" />
+      {!ackFailed && <RoomSoundStatus />}
+      {ackFailed && <div className="ack-sync-status" role="status">已停止响铃，确认还没同步，正在重试</div>}
       {featureAccess.petEnabled && featureAccess.assetBase && (
         <RobinPet
           visible={petVisible}

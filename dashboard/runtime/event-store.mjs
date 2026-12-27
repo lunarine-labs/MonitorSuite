@@ -42,13 +42,22 @@ export class TimelineStore {
     return this.data.observations[key];
   }
 
+  unread() {
+    // Entries that predate this feature stay in history and never ring on upgrade.
+    const indexed = new Map(this.data.events.map(event => [event.id, event]));
+    return (this.observation("signals")?.pending || []).flatMap(([id, receivedAt]) => {
+      const event = indexed.get(id);
+      return event ? [{ ...event, receivedAt }] : [];
+    });
+  }
+
   apply(batch = {}) {
     const run = () => this.commit(batch);
     this.pendingSave = this.pendingSave.then(run, run);
     return this.pendingSave;
   }
 
-  async commit({ events = [], updates = [], observations = {} }) {
+  async commit({ events = [], updates = [], observations = {}, notify = false, ack = null }) {
     const next = { ...this.data, events: [...this.data.events], observations: { ...this.data.observations } };
     const existing = new Set(next.events.map((event) => event.id));
     const added = [];
@@ -61,8 +70,7 @@ export class TimelineStore {
     let changed = added.length > 0;
     if (added.length) {
       next.events = [...added, ...next.events]
-        .sort((left, right) => String(right.timestamp).localeCompare(String(left.timestamp)))
-        .slice(0, 5000);
+        .sort((left, right) => String(right.timestamp).localeCompare(String(left.timestamp)));
     }
 
     const updated = [];
@@ -80,6 +88,43 @@ export class TimelineStore {
       }
     }
 
+    const signals = [];
+    if ((notify && added.length) || ack) {
+      const prior = this.observation("signals") || {};
+      const now = Date.now();
+      const receivedAt = new Date(Math.max(now, (prior.through || 0) + 1)).toISOString();
+      const recent = new Map((prior.recent || []).filter(([, at]) => now - at < 86400000));
+      let through = prior.through || 0;
+      if (ack?.source === "website" && ack.eventId === "*") {
+        const cutoff = Date.parse(ack.occurredAt);
+        if (Number.isFinite(cutoff)) through = Math.max(through, Math.min(now, cutoff));
+      } else if (ack?.eventId && ack.eventId !== "*") {
+        // The phone can acknowledge before the desktop's next poll.
+        if (!recent.has(ack.eventId)) recent.set(ack.eventId, now);
+      }
+      const indexed = new Map(next.events.map(event => [event.id, event]));
+      const readable = (event, at) => event && Date.parse(at) > through &&
+        !recent.has(event.id) && !(event.relayEventId && recent.has(event.relayEventId));
+      const statusChanges = new Set(added.filter(row =>
+        (row.type === "recovery" || row.type === "warning") && row.id.startsWith("status:" + row.sourceId + ":")
+      ).map(row => row.sourceId));
+      const pending = (prior.pending || []).filter(([id, at]) => {
+        const previous = indexed.get(id);
+        return readable(previous, at) && !(previous.type === "warning" &&
+          id.startsWith("status:" + previous.sourceId + ":") && statusChanges.has(previous.sourceId));
+      });
+      if (notify) {
+        for (const event of added) {
+          if (!readable(event, receivedAt)) continue;
+          if (["live_start", "live_end", "dynamic", "warning"].includes(event.type)) {
+            pending.push([event.id, receivedAt]);
+          }
+          signals.push({ ...event, receivedAt });
+        }
+      }
+      observations = { ...observations, signals: { pending, through, recent: [...recent].slice(-2000) } };
+    }
+
     for (const [key, value] of Object.entries(observations)) {
       if (sameValue(next.observations[key], value)) continue;
       next.observations[key] = value;
@@ -87,10 +132,14 @@ export class TimelineStore {
     }
 
     if (changed) {
+      if (next.events.length > 5000) {
+        const pinned = new Set((next.observations.signals?.pending || []).map(([id]) => id));
+        next.events = next.events.filter((row, index) => index < 5000 || pinned.has(row.id));
+      }
       await this.writeToDisk(next);
       this.data = next;
     }
-    return { added, updated };
+    return { added, updated, signals };
   }
 
   save() {

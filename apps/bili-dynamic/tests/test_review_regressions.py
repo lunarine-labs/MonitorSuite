@@ -36,10 +36,12 @@ def test_l3_ai_unavailable_is_queued_not_marked_skipped(tmp_path):
     notifier = watch.FeishuNotifier({"feishu": {"webhook": "https://example.invalid/hook"}})
     store = DeliveryStore(tmp_path / "delivery.db")
     seen = {"123": []}
-    with patch.object(watch, "fetch_dynamics", return_value=[_parsed("l3")]), \
+    with patch.object(watch.requests, "post", side_effect=OSError("simulated delivery outage")) as post, \
+            patch.object(watch, "fetch_dynamics", return_value=[_parsed("l3")]), \
             patch.object(watch, "parse_item", side_effect=lambda x: x), \
             patch.object(watch, "_ensure_buvid3"), patch.object(watch, "record_ai_feedback"):
         watch.check_once(cfg, seen, notifier, store=store, ai=None)
+    post.assert_called_once()
     assert store.count_pending() == 1
 
 
@@ -56,4 +58,3 @@ def test_single_target_failure_or_delivery_backlog_alerts_without_restart():
             assert watchdog.check_once({}, "python")
             kill.assert_not_called()
             assert alert.call_args.kwargs["restarted"] is False
-
