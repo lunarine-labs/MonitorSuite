@@ -124,10 +124,13 @@ def scan(name, data):
 
 
 def check_windows_path(name):
+    # Windows extraction is case-insensitive. Match the exclusions the same way.
+    name = name.casefold()
     path = checked_path(name)
     if (name.startswith(("services/", ".github/"))
             or name in {"tools/run_offline_tests.py", "windows/build_release.py", "windows/release_policy.py"}
-            or {"test", "tests", "fixtures"}.intersection(path.parts)
+            or name in {"apps/douyin-recorder/demo.py", "apps/douyin-recorder/index.html"}
+            or {"test", "tests", "fixtures", "examples"}.intersection(path.parts)
             or path.name.startswith(("test_", "test-")) or ".test." in path.name):
         raise ValueError(f"Windows manifest includes a repository-only file: {name}")
 

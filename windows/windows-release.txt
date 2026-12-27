@@ -34,14 +34,12 @@ apps/douyin-recorder/LICENSE
 apps/douyin-recorder/MONITORSUITE.md
 apps/douyin-recorder/README.md
 apps/douyin-recorder/StopRecording.vbs
-apps/douyin-recorder/demo.py
 apps/douyin-recorder/dlr_game_gate.py
 apps/douyin-recorder/dlr_watchdog.py
 apps/douyin-recorder/ffmpeg_install.py
 apps/douyin-recorder/i18n.py
 apps/douyin-recorder/i18n/zh_CN/LC_MESSAGES/zh_CN.mo
 apps/douyin-recorder/i18n/zh_CN/LC_MESSAGES/zh_CN.po
-apps/douyin-recorder/index.html
 apps/douyin-recorder/main.py
 apps/douyin-recorder/msg_push.py
 apps/douyin-recorder/pyproject.toml

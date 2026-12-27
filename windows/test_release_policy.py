@@ -29,7 +29,9 @@ class ReleasePolicyTests(unittest.TestCase):
         for path in ("tools/run_offline_tests.py", "windows/test-community-tasks.ps1",
                      "shared/test_media_runtime.py", "dashboard/tests/api.mjs",
                      "dashboard/foo.test.mjs", ".github/scripts/test-python.ps1",
-                     "services/robin-relay/src/index.ts"):
+                     "apps/douyin-recorder/demo.py", "apps/douyin-recorder/index.html",
+                     "dashboard/examples/hub-demo/page.tsx", "dashboard/Tests/one.mjs",
+                     "apps/douyin-recorder/Demo.py", "services/robin-relay/src/index.ts"):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 check_windows_path(path)
         check_windows_path("shared/community-tasks.ps1")

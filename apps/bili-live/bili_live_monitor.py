@@ -6783,8 +6783,8 @@ class LiveMonitor:
             # —— 并行检查所有房间 ——
             # check() 是网络 I/O bound（每房间 3 个接口 + 可能的退避重试），串行会让
             # 一轮耗时随房间数线性增长、撑爆 interval。这里用线程池并行跑 check()，
-            # 但结果回收后按 room_ids 原始顺序串行交给 _handle_result，
-            # 从而保持状态落盘/通知不存在竞态（_save_state、飞书去重等都只在主线程串行触发）。
+            # 主线程先处理已返回的房间，慢房间不阻塞其他房间起录。
+            # 状态处理仍然串行，整轮结束后再写完整的房间快照。
             any_reachable_this_round = self._check_all_rooms()
 
             # 所有房间检查完毕后清除启动标记（必须在整轮结束后，不能在 _handle_result 里逐房间清）
